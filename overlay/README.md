@@ -29,11 +29,27 @@ The model keeps its full ID in three places:
 
 An alias of the full ID still wins over everything. An alias of the bare name (for example `claude-opus-4-6-thinking`) also applies to its prefixed IDs when the full ID matches nothing.
 
+## Current fix: measured prompt-cache lifetimes (`src/registration.ts`, written for 0.16.26)
+
+Pi's built-in CacheWarmer refreshes a session's prompt cache only for models that declare a `promptCache` lifetime (seconds per retention tier; Pi refreshes at 90% of it). CLIProxyAPI's models carry none, so Pi never warms them. Gemini 4 Neon on CLIProxyAPI caches implicitly, without a documented lifetime. Local Pi sessions measured on 2026-11-28 showed this (pairs of consecutive requests of the same model; cache read of the second request against the first one's prompt):
+
+- `gemini-4-neon-xhigh`: the cache was reused in 85 of 88 gaps of 30-45 minutes and in none of 4 gaps of 45-50 minutes.
+- `gemini-4-neon-high`: the cache was reused up to 57.5 minutes, with misses from 40.3 minutes.
+
+The overlay's `normalizeProviderModels` (the shared path of the initial registration and of both `refreshModels` paths) gives exactly these two models `promptCache: { short: 2400, long: 2400 }`. They match by the ID's last `/` segment, so routed IDs such as `bts/gemini-4-neon-xhigh` get it too; the ID is not rewritten.
+
+- 2400 s (40 minutes) is an empirical scheduling estimate, not a provider guarantee. It is not established that Pi's one-token replay renews Gemini's implicit cache.
+- These models are registered at price 0, so Pi's economics stop each refresh, unless an extension overrides the decision (orche's `mainCache.warming` does this while an orche background job runs).
+- A model that already carries a `promptCache` keeps it. `models.json` `modelOverrides["gemini-4-neon-xhigh"].promptCache` still overrides it per model.
+- Every other model, Claude and GPT included, is normalized exactly as upstream does.
+
+The measurement script is `orche/scripts/cache-gaps.py` in oh-my-pi-extensions. Re-run it before changing the value or adding models to `MEASURED_PROMPT_CACHE`.
+
 ## Updating
 
 The automatic provider update (`.github/workflows/update-provider.yml`) runs the bundle's tests. `test/overlay.test.ts` fails when the newly installed provider changed a file the overlay replaces. In that case the update is not committed. To move to such a version:
 
 1. Run `npm install pi-cliproxyapi-provider@<version>`, then compare the new upstream file with the overlay copy.
-2. If upstream now resolves routing-prefixed IDs itself, remove the file from `manifest.json` and from `pi-cliproxyapi-provider/`. If no file remains, remove the overlay.
-3. Otherwise, copy the new upstream file and re-apply the marked overlay change. Record the new file's sha256 as `upstreamSha256`, and the version as `writtenFor`.
+2. If upstream now resolves routing-prefixed IDs itself (`src/matching.ts`) or declares Gemini prompt-cache lifetimes (`src/registration.ts`), remove that file from `manifest.json` and from `pi-cliproxyapi-provider/`. If no file remains, remove the overlay.
+3. Otherwise, copy the new upstream file and re-apply the marked overlay change. Record the new file's sha256 as `upstreamSha256`, and the version as `writtenFor` (top-level, or on the file's entry when it differs).
 4. Run `npm run typecheck` and `npm test`.

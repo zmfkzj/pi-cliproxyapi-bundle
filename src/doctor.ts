@@ -246,8 +246,8 @@ function providerItem(state: BundleState | undefined, env: NodeJS.ProcessEnv): D
 function overlayItem(overlay: OverlayResult | undefined): DependencyItem | undefined {
   if (!overlay) return undefined;
   const name = "provider source overlay";
-  if (overlay.status === "applied") return { name, status: "ok", detail: `${overlay.detail} (routing-prefixed model IDs resolve their metadata)` };
-  return { name, status: "warn", detail: `${overlay.detail}. Routing-prefixed model IDs such as bts/claude-opus-5-5 get default metadata (no reasoning)`,
+  if (overlay.status === "applied") return { name, status: "ok", detail: `${overlay.detail} (routing-prefixed model IDs resolve their metadata; measured Gemini 4 Neon models carry a prompt-cache lifetime)` };
+  return { name, status: "warn", detail: `${overlay.detail}. Routing-prefixed model IDs such as bts/claude-opus-5-5 get default metadata (no reasoning), and Gemini 4 Neon models no prompt-cache lifetime (no Pi cache warming)`,
     action: "Update the bundle (pi update), or port overlay/ to the installed provider version (overlay/README.md)" };
 }
 

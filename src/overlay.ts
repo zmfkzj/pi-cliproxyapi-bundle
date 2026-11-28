@@ -24,7 +24,8 @@ const STAMP = ".overlay.json";
 export interface OverlayManifest {
   package: string;
   writtenFor?: string;
-  files: Record<string, { upstreamSha256: string; change?: string }>;
+  /** Per replaced file: the upstream hash it was written against, the provider version (default: the top-level `writtenFor`) and the change. */
+  files: Record<string, { upstreamSha256: string; writtenFor?: string; change?: string }>;
 }
 
 export type OverlayResult =
@@ -79,8 +80,10 @@ export function prepareProviderOverlay(options: PrepareOverlayOptions): OverlayR
     const files = Object.keys(manifest.files);
     const changed = changedUpstreamFiles(options.providerDir, manifest);
     if (changed.length) {
+      const since = (file: string) => manifest.files[file]?.writtenFor ?? manifest.writtenFor;
+      const versions = [...new Set(changed.map(since).filter((value): value is string => !!value))];
       return { status: "skipped", detail: `${manifest.package} ${version} changed ${changed.join(", ")} since the overlay was written`
-        + `${manifest.writtenFor ? ` for ${manifest.writtenFor}` : ""}; the unmodified provider is loaded` };
+        + `${versions.length ? ` for ${versions.join(", ")}` : ""}; the unmodified provider is loaded` };
     }
     const patched = files.map(file => [file, readFileSync(join(sourceDir, manifest.package, file))] as const);
     const key = `${version}-${sha256(Buffer.concat(patched.flatMap(([file, data]) => [Buffer.from(`${file}\n`), data]))).slice(0, 12)}`;

@@ -1,7 +1,7 @@
 // The source overlay of pi-cliproxyapi-provider (src/overlay.ts, overlay/): the routing-prefix metadata fix in
 // src/matching.ts, checked through the provider's own buildProviderModels in a generated copy of the installed package,
-// against an unmodified copy of the same package. The real Pi loader and stream paths are covered in pi-load.test.ts
-// and pi-stream.test.ts.
+// against an unmodified copy of the same package, and the measured prompt-cache lifetimes in src/registration.ts
+// (normalizeProviderModels). The real Pi loader and stream paths are covered in pi-load.test.ts and pi-stream.test.ts.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
@@ -31,9 +31,11 @@ type Build = (cpa: { id: string; owned_by?: string }[], catalog: Record<string, 
 type Match = (cpa: { id: string; owned_by?: string }, catalog: Record<string, unknown>, aliases: Record<string, string>, fallback?: string | null)
   => { metadataId: string; method: string } | undefined;
 
+type Normalize = (models: Model[], providerBaseUrl?: string) => (Model & { promptCache?: { short?: number; long?: number }; baseUrl?: string; compat?: Record<string, unknown> })[];
 const load = async (dir: string) => ({
   build: (await import(pathToFileURL(join(dir, "src", "provider.ts")).href)).buildProviderModels as Build,
   match: (await import(pathToFileURL(join(dir, "src", "matching.ts")).href)).findMetadataMatch as Match,
+  normalize: (await import(pathToFileURL(join(dir, "src", "registration.ts")).href)).normalizeProviderModels as Normalize,
 });
 const patched = await load(patchedDir);
 const baseline = await load(baselineDir);
@@ -162,6 +164,34 @@ test("guard: the overlay applies only to the upstream file it was written for, a
   assert.equal(prepareProviderOverlay({ providerDir: other, targetRoot: join(root, "other") }).status, "skipped");
 });
 
+test("registration: the measured Gemini 4 Neon models (also routing-prefixed) get a 2400 s promptCache; every other model normalizes as before", () => {
+  const model = (id: string, api = "openai-completions", extra: Record<string, unknown> = {}): Model => ({ id, name: id, reasoning: true, api, input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_048_576, maxTokens: 65_536, ...extra });
+  const measured = ["gemini-4-neon-xhigh", "gemini-4-neon-high", "bts/gemini-4-neon-xhigh", "team/bts/gemini-4-neon-high", "Gemini-4-Neon-XHigh"];
+  const others = [model("gemini-4-neon-low"), model("gemini-4-neon"), model("gemini-3-flash"), model("gemini-4-neon-xhigh-preview"), model("x-gemini-4-neon-xhigh"),
+    model("claude-opus-5-5", "anthropic-messages"), model("bts/claude-opus-5-5", "anthropic-messages"), model("gpt-6.2-astra", "openai-responses")];
+  const models = [...measured.map(id => model(id)), ...others];
+  const base = "http://127.0.0.1:8317/v1";
+  const after = patched.normalize(models, base);
+  const before = baseline.normalize(models, base);
+  for (const [index, id] of measured.entries()) {
+    assert.deepEqual(after[index]!.promptCache, { short: 2400, long: 2400 }, id);
+    assert.equal(after[index]!.id, id, "the id is not rewritten");
+    const { promptCache: _cache, ...rest } = after[index]!;
+    assert.deepEqual(rest, before[index], `${id}: nothing else changes`);
+  }
+  assert.deepEqual(after.slice(measured.length), before.slice(measured.length), "Claude, GPT and unmeasured Gemini models normalize exactly as upstream");
+  for (const normalized of after.slice(measured.length)) assert.equal("promptCache" in normalized, false, normalized.id);
+  const claude = after.find(entry => entry.id === "bts/claude-opus-5-5")!;
+  assert.deepEqual(claude.compat, { supportsStrictMode: false, forceAdaptiveThinking: true });
+  assert.equal(claude.baseUrl, "http://127.0.0.1:8317");
+  // A lifetime the model already carries wins; the shared table is not mutated through a result.
+  const own = patched.normalize([model("gemini-4-neon-xhigh", "openai-completions", { promptCache: { short: 600 } })])[0]!;
+  assert.deepEqual(own.promptCache, { short: 600 });
+  after[0]!.promptCache!.short = 1;
+  assert.deepEqual(patched.normalize([model("gemini-4-neon-xhigh")])[0]!.promptCache, { short: 2400, long: 2400 });
+});
+
 test("the generated copy is reused, replaces only the listed file, and old copies are removed after a day", () => {
   const target = join(root, "reuse");
   const first = prepareProviderOverlay({ providerDir, targetRoot: target });
@@ -171,7 +201,8 @@ test("the generated copy is reused, replaces only the listed file, and old copie
   assert.deepEqual(prepareProviderOverlay({ providerDir, targetRoot: target }), first);
   assert.equal(statSync(join(dir, ".overlay.json")).mtimeMs, stamp, "not rebuilt");
   assert.equal(readFileSync(join(dir, "src", "matching.ts"), "utf8"), readFileSync(join(packageDir, "overlay", "pi-cliproxyapi-provider", "src", "matching.ts"), "utf8"));
-  for (const file of ["src/provider.ts", "src/catalog.ts", "extensions/index.ts", "data/models-dev-fallback.json", "LICENSE", "package.json"]) {
+  assert.equal(readFileSync(join(dir, "src", "registration.ts"), "utf8"), readFileSync(join(packageDir, "overlay", "pi-cliproxyapi-provider", "src", "registration.ts"), "utf8"));
+  for (const file of ["src/provider.ts", "src/catalog.ts", "src/runtime.ts", "extensions/index.ts", "data/models-dev-fallback.json", "LICENSE", "package.json"]) {
     assert.ok(readFileSync(join(dir, file)).equals(readFileSync(join(providerDir, file))), `${file} is the installed copy`);
   }
 
@@ -185,7 +216,7 @@ test("the generated copy is reused, replaces only the listed file, and old copie
   assert.equal(existsSync(fresh), true, "a copy a running Pi may still use is kept");
 });
 
-test("the overlaid matching.ts typechecks against the package it is copied into", { timeout: 120_000 }, () => {
+test("the overlaid matching.ts and registration.ts typecheck against the package they are copied into", { timeout: 120_000 }, () => {
   // The production location (<bundle>/.provider-overlay), where the provider's Pi peers resolve.
   const production = prepareProviderOverlay({ providerDir });
   assert.equal(production.status, "applied", JSON.stringify(production));
@@ -194,6 +225,6 @@ test("the overlaid matching.ts typechecks against the package it is copied into"
   const result = spawnSync(process.execPath, [tsc, "--ignoreConfig", "--noEmit", "--strict", "--target", "ES2023", "--module", "NodeNext",
     "--moduleResolution", "NodeNext", "--allowImportingTsExtensions", "--verbatimModuleSyntax", "--erasableSyntaxOnly", "--skipLibCheck",
     "--types", "node", "--typeRoots", join(packageDir, "node_modules", "@types"),
-    join(copy, "src", "matching.ts"), join(copy, "src", "provider.ts")], { cwd: packageDir, encoding: "utf8" });
+    join(copy, "src", "matching.ts"), join(copy, "src", "provider.ts"), join(copy, "src", "registration.ts"), join(copy, "src", "runtime.ts"), join(copy, "src", "model-ui.ts")], { cwd: packageDir, encoding: "utf8" });
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 });
