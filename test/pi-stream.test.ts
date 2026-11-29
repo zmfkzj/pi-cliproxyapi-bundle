@@ -162,7 +162,7 @@ async function start(t: TestContext, reply: Reply, modelId = GPT) {
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   restore = isolateProvider(t, root, agentDir, `${origin}/v1`);
   const settingsManager = SettingsManager.inMemory({
-    defaultThinkingLevel: "off", compaction: { enabled: false }, cacheWarming: "off", enableInstallTelemetry: false,
+    defaultThinkingLevel: "off", compaction: { enabled: false }, cacheWarming: "off",
     transport: "sse", retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0 } },
   });
   const payloads: unknown[] = [];
