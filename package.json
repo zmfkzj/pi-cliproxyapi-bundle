@@ -24,7 +24,7 @@
     "test": "node --test 'test/**/*.test.ts'"
   },
   "dependencies": {
-    "pi-cliproxyapi-provider": "^0.16.30"
+    "pi-cliproxyapi-provider": "^0.16.31"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
