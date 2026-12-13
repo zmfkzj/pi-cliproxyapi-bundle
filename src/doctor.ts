@@ -19,6 +19,7 @@ import {
   formatDependencyReport, insideNodeModules, installNpmDependencies, registerDependencyProvider, runProcess,
   type DependencyItem, type DependencyMode, type DependencyProvider, type DependencyReport,
 } from "./dependencies.ts";
+import { metadataItem, readMetadataState } from "./metadata.ts";
 import type { OverlayResult } from "./overlay.ts";
 
 export const CLIPROXYAPI_DEPENDENCY_ID = "cliproxyapi";
@@ -63,6 +64,8 @@ export interface CliproxyapiDoctorOptions {
   /** npm runner for install-deps (tests). */
   run?: typeof runProcess;
   state?: BundleState;
+  /** Where the overlay publishes the provider's metadata state (tests). Default: globalThis. */
+  metadataScope?: object;
 }
 
 type ProbeResult =
@@ -246,8 +249,8 @@ function providerItem(state: BundleState | undefined, env: NodeJS.ProcessEnv): D
 function overlayItem(overlay: OverlayResult | undefined): DependencyItem | undefined {
   if (!overlay) return undefined;
   const name = "provider source overlay";
-  if (overlay.status === "applied") return { name, status: "ok", detail: `${overlay.detail} (routing-prefixed model IDs resolve their metadata; measured Gemini 4 Neon models carry a prompt-cache lifetime)` };
-  return { name, status: "warn", detail: `${overlay.detail}. Routing-prefixed model IDs such as bts/claude-opus-5-5 get default metadata (no reasoning), and Gemini 4 Neon models no prompt-cache lifetime (no Pi cache warming)`,
+  if (overlay.status === "applied") return { name, status: "ok", detail: `${overlay.detail} (routing-prefixed model IDs resolve their metadata; measured Gemini 4 Neon models carry a prompt-cache lifetime; models the models.dev snapshot does not know use the installed catalog)` };
+  return { name, status: "warn", detail: `${overlay.detail}. Routing-prefixed model IDs such as bts/claude-opus-5-5 get default metadata (no reasoning), Gemini 4 Neon models no prompt-cache lifetime (no Pi cache warming), and models newer than the models.dev snapshot fallback limits until /cliproxyapi refresh metadata`,
     action: "Update the bundle (pi update), or port overlay/ to the installed provider version (overlay/README.md)" };
 }
 
@@ -282,6 +285,9 @@ export async function checkCliproxyapi(options: CliproxyapiDoctorOptions = {}): 
   const overlay = options.state?.decision?.load ? overlayItem(options.state.overlay) : undefined;
   if (provider) items.push(provider);
   if (overlay) items.push(overlay);
+  // Model metadata of the provider this bundle loaded (published by the overlay's src/catalog.ts; src/metadata.ts).
+  const metadata = options.state?.loaded ? metadataItem(readMetadataState(options.metadataScope)) : undefined;
+  if (metadata) items.push(metadata);
   items.push(npmItem(packageDir, options.state?.decision?.load ?? true));
 
   const settings = resolveConnectionSettings(agentDir, env, options.homeDir);

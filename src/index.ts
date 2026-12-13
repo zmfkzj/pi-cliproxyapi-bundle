@@ -18,6 +18,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getAgentDir, ProjectTrustStore, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerCliproxyapiCommand, type BundleState, type CliproxyapiDoctorOptions } from "./doctor.ts";
+import { registerMetadataNotice } from "./metadata.ts";
 import { prepareProviderOverlay } from "./overlay.ts";
 
 export { checkCliproxyapi, createCliproxyapiDependencyProvider, installCliproxyapi, registerCliproxyapiCommand, resolveConnectionSettings } from "./doctor.ts";
@@ -140,6 +141,8 @@ export function createCliproxyapiBundle(options: CliproxyapiBundleOptions = {}) 
     try {
       for (const factory of await (options.load ?? loadUpstream)(state)) await factory(pi);
       state.loaded = true;
+      // Warn when the active model is registered with fallback limits (no models.dev metadata); src/metadata.ts.
+      registerMetadataNotice(pi);
     } catch (error) {
       state.loadError = error instanceof Error ? error.message : String(error);
       throw error;

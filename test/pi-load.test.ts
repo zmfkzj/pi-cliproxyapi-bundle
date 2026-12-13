@@ -25,7 +25,9 @@ const CATALOG = { object: "list", data: [
 ] };
 
 async function start(t: TestContext, options: { separateInstall?: boolean; loadSeparate?: boolean; bundled?: string; config?: Record<string, unknown>;
-  auth?: Record<string, unknown>; envKey?: false } = {}) {
+  auth?: Record<string, unknown>; envKey?: false;
+  /** A persistent models.dev snapshot (`~/.cache/pi-cliproxyapi-provider/models-dev-api.json`) present before the provider starts. */
+  snapshot?: { fetchedAt: number; data: Record<string, unknown> } } = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi cliproxyapi it "));
   const agentDir = join(root, "agent");
   mkdirSync(agentDir, { recursive: true });
@@ -41,6 +43,10 @@ async function start(t: TestContext, options: { separateInstall?: boolean; loadS
   const port = (server.address() as { port: number }).port;
   const restore = isolateProvider(t, root, agentDir, `http://127.0.0.1:${port}/v1`, options.bundled ?? "auto");
   if (options.envKey === false) delete process.env.CLIPROXYAPI_API_KEY; // restored by restore()
+  if (options.snapshot) {
+    mkdirSync(join(root, ".cache", "pi-cliproxyapi-provider"), { recursive: true });
+    writeFileSync(join(root, ".cache", "pi-cliproxyapi-provider", "models-dev-api.json"), JSON.stringify(options.snapshot));
+  }
   if (options.config) {
     mkdirSync(join(root, ".pi", "agent", "pi-cliproxyapi-provider"), { recursive: true });
     writeFileSync(join(root, ".pi", "agent", "pi-cliproxyapi-provider", "config.json"), JSON.stringify(options.config));
@@ -108,7 +114,43 @@ test("through the source overlay, a routing-prefixed Claude id registers the Ant
   assert.ok(routed.thinkingLevelMap?.high, "high effort is available");
   for (const key of ["input", "cost", "contextWindow", "maxTokens", "baseUrl", "compat"] as const) assert.deepEqual(routed[key], plain[key], key);
   const text = await doctor(h);
-  assert.match(text, /\[ok\] provider source overlay: pi-cliproxyapi-provider \d+\.\d+\.\d+ with src\/matching\.ts, src\/registration\.ts from overlay\//);
+  assert.match(text, /\[ok\] provider source overlay: pi-cliproxyapi-provider \d+\.\d+\.\d+ with src\/matching\.ts, src\/registration\.ts, src\/catalog\.ts from overlay\//);
+  assert.match(text, /\[ok\] model metadata: metadata from the installed catalog \(no models\.dev snapshot yet\); \d+ models? without metadata uses? fallback limits/);
+});
+
+test("through the source overlay, a model newer than the models.dev snapshot registers the installed catalog's metadata, and an unmatched active model is warned about", { timeout: 60_000 }, async (t) => {
+  // A snapshot that knows only one Claude model (with a recognizable window), as if fetched before the other models existed.
+  const fetchedAt = Date.now() - 20 * 86_400_000;
+  const snapshot = { fetchedAt, data: { "anthropic/claude-opus-5-5": { id: "anthropic/claude-opus-5-5", sourceProvider: "anthropic", name: "Claude Opus 5.5", reasoning: true,
+    modalities: { input: ["text", "image"], output: ["text"] }, limit: { context: 123_456, output: 64_000 }, cost: { input: 4, output: 20 } } } };
+  const warnings: string[] = [];
+  const warn = t.mock.method(console, "warn", (message: unknown) => { warnings.push(String(message)); });
+  t.after(() => warn.mock.restore());
+  const h = await start(t, { snapshot });
+  assert.deepEqual(h.errors, []);
+  await h.discover("cpa");
+  const model = (id: string) => { const found = h.session.modelRuntime.getModel("cpa", id); assert.ok(found, `cpa/${id}`); return found; };
+  assert.equal(model("claude-opus-5-5").contextWindow, 123_456, "the snapshot stays authoritative for the models it knows");
+  assert.equal(model("bts/claude-opus-5-5").contextWindow, 123_456);
+  const astra = model("gpt-6-astra");
+  assert.equal(astra.reasoning, true, "described by the installed catalog, not left on the defaults");
+  assert.equal(astra.maxTokens, 128_000);
+  assert.ok(astra.cost.input > 0, "priced");
+  assert.equal(model("claude-opus-4-6").reasoning, true);
+  assert.deepEqual([model("fake-model").maxTokens, model("fake-model").cost.input], [16_384, 0], "unknown to both: the upstream defaults");
+  const text = await doctor(h);
+  assert.match(text, /\[warn\] model metadata \(optional\): the models\.dev snapshot \(20 days old\) does not know \d+ models \([^)]*gpt-6-astra[^)]*\); the installed catalog describes them; \d+ models? without metadata/);
+  assert.match(text, /Run \/cliproxyapi refresh metadata to renew the snapshot/);
+
+  // The active model: no warning for a described one, one warning for a model on fallback limits.
+  await h.session.setModel(astra);
+  assert.deepEqual(warnings.filter(message => message.includes("no models.dev metadata")), []);
+  await h.session.setModel(model("fake-model"));
+  await h.session.setModel(astra);
+  await h.session.setModel(model("fake-model"));
+  const shown = warnings.filter(message => message.includes("no models.dev metadata"));
+  assert.equal(shown.length, 1, JSON.stringify(warnings));
+  assert.match(shown[0]!, /^\[pi-cliproxyapi-bundle\] cpa\/fake-model has no models\.dev metadata: it is registered with fallback limits \(context 128,000, output 16,384 tokens, price 0\)/);
 });
 
 test("through the source overlay, the measured Gemini 4 Neon models carry a 2400 s promptCache after discovery; Claude, GPT and other models carry none", { timeout: 60_000 }, async (t) => {

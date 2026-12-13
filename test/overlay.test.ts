@@ -1,11 +1,12 @@
 // The source overlay of pi-cliproxyapi-provider (src/overlay.ts, overlay/): the routing-prefix metadata fix in
 // src/matching.ts, checked through the provider's own buildProviderModels in a generated copy of the installed package,
-// against an unmodified copy of the same package, and the measured prompt-cache lifetimes in src/registration.ts
-// (normalizeProviderModels). The real Pi loader and stream paths are covered in pi-load.test.ts and pi-stream.test.ts.
+// against an unmodified copy of the same package, the measured prompt-cache lifetimes in src/registration.ts
+// (normalizeProviderModels), and the bundled-catalog fill of models the models.dev snapshot does not know in
+// src/catalog.ts (ProviderCatalog). The real Pi loader and stream paths are covered in pi-load.test.ts and pi-stream.test.ts.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -32,10 +33,19 @@ type Match = (cpa: { id: string; owned_by?: string }, catalog: Record<string, un
   => { metadataId: string; method: string } | undefined;
 
 type Normalize = (models: Model[], providerBaseUrl?: string) => (Model & { promptCache?: { short?: number; long?: number }; baseUrl?: string; compat?: Record<string, unknown> })[];
+type Snapshot = { metadataSource: string; metadataUpdatedAt?: number; built: Built & { stats: { total: number; enriched: number; unmatched: number } }; bundledModelIds?: string[] };
+type CatalogModule = {
+  ProviderCatalog: new (options: { config: Record<string, unknown>; gpt56ContextWindow: string; bundledModelsDevPath: string }) => { load(): Promise<Snapshot> };
+  fillUnmatchedFromBundled?: (built: Built, cpa: { id: string; owned_by?: string }[], buildFromBundled: (models: { id: string; owned_by?: string }[]) => Built)
+    => { built: Built; bundledModelIds: string[] };
+  METADATA_STATE_KEY?: symbol;
+};
 const load = async (dir: string) => ({
   build: (await import(pathToFileURL(join(dir, "src", "provider.ts")).href)).buildProviderModels as Build,
   match: (await import(pathToFileURL(join(dir, "src", "matching.ts")).href)).findMetadataMatch as Match,
   normalize: (await import(pathToFileURL(join(dir, "src", "registration.ts")).href)).normalizeProviderModels as Normalize,
+  catalog: await import(pathToFileURL(join(dir, "src", "catalog.ts")).href) as CatalogModule,
+  config: (await import(pathToFileURL(join(dir, "src", "config.ts")).href)) as { DEFAULT_CONFIG: Record<string, unknown>; providerCacheKey(config: { providerName: string; baseUrl: string }): string },
 });
 const patched = await load(patchedDir);
 const baseline = await load(baselineDir);
@@ -192,6 +202,112 @@ test("registration: the measured Gemini 4 Neon models (also routing-prefixed) ge
   assert.deepEqual(patched.normalize([model("gemini-4-neon-xhigh")])[0]!.promptCache, { short: 2400, long: 2400 });
 });
 
+// --- src/catalog.ts: bundled catalog for models the models.dev snapshot does not know ---
+const GPT = (id: string, context: number) => meta(`openai/${id}`, { reasoning: true, modalities: { input: ["text", "image"], output: ["text"] },
+  limit: { context, output: 128_000 }, cost: { input: 8, output: 40, cache_read: 0.4, cache_write: 10 } });
+/** A snapshot fetched before gpt-6.3-astra existed, and the catalog a later provider release bundles. */
+const OLD_SNAPSHOT = { "openai/gpt-6.2-astra": GPT("gpt-6.2-astra", 1_050_000) };
+const BUNDLED_CATALOG = { "openai/gpt-6.2-astra": GPT("gpt-6.2-astra", 999_000), "openai/gpt-6.3-astra": GPT("gpt-6.3-astra", 1_050_000) };
+const CPA_MODELS = [{ id: "bts/gpt-6.3-astra", owned_by: "openai" }, { id: "gpt-6.2-astra", owned_by: "openai" }, { id: "gpt-6.3-astra", owned_by: "openai" }, { id: "mystery-model", owned_by: "local" }];
+
+/**
+ * Run ProviderCatalog.load() of `side` in an isolated home (the provider keeps its snapshots under the home directory):
+ * the CPA model snapshot, an optional models.dev snapshot and a bundled catalog file.
+ */
+async function loadCatalog(side: typeof patched, options: { snapshot?: Record<string, unknown>; bundled?: Record<string, unknown> | "unreadable"; modelsDevEnabled?: boolean }) {
+  const home = mkdtempSync(join(root, "home-"));
+  const previous = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    assert.equal(homedir(), home, "the provider resolves its cache under the isolated home");
+    const config = { ...side.config.DEFAULT_CONFIG, providerName: "cliproxyapi", baseUrl: "http://127.0.0.1:9/v1", modelsDevEnabled: options.modelsDevEnabled ?? true };
+    const cache = join(home, ".cache", "pi-cliproxyapi-provider");
+    const fetchedAt = Date.parse("2026-11-23T14:18:29Z");
+    mkdirSync(join(cache, side.config.providerCacheKey({ providerName: "cliproxyapi", baseUrl: "http://127.0.0.1:9/v1" })), { recursive: true });
+    writeFileSync(join(cache, side.config.providerCacheKey({ providerName: "cliproxyapi", baseUrl: "http://127.0.0.1:9/v1" }), "cpa-models.json"), JSON.stringify({ fetchedAt, data: CPA_MODELS }));
+    if (options.snapshot) writeFileSync(join(cache, "models-dev-api.json"), JSON.stringify({ fetchedAt, data: options.snapshot }));
+    const bundledModelsDevPath = join(home, "bundled.json");
+    if (options.bundled !== "unreadable") writeFileSync(bundledModelsDevPath, JSON.stringify(options.bundled ?? BUNDLED_CATALOG));
+    const snapshot = await new side.catalog.ProviderCatalog({ config, gpt56ContextWindow: "full", bundledModelsDevPath }).load();
+    return { snapshot, fetchedAt, byId: (id: string) => snapshot.built.models.find(model => model.id === id)! };
+  } finally {
+    if (previous === undefined) delete process.env.HOME; else process.env.HOME = previous;
+  }
+}
+
+test("reported failure: a model newer than the models.dev snapshot gets the installed catalog's metadata instead of the defaults", async () => {
+  const before = await loadCatalog(baseline, { snapshot: OLD_SNAPSHOT });
+  assert.deepEqual(before.snapshot.built.stats.unmatchedModelIds, ["bts/gpt-6.3-astra", "gpt-6.3-astra", "mystery-model"]);
+  assert.deepEqual([before.byId("gpt-6.3-astra").contextWindow, before.byId("gpt-6.3-astra").maxTokens, before.byId("gpt-6.3-astra").cost],
+    [272_000, 16_384, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }], "upstream 0.16.40: the defaults, although the package bundles the model");
+
+  const { snapshot, byId, fetchedAt } = await loadCatalog(patched, { snapshot: OLD_SNAPSHOT });
+  const astra = byId("gpt-6.3-astra");
+  assert.equal(astra.contextWindow, 1_050_000);
+  assert.equal(astra.maxTokens, 128_000);
+  assert.deepEqual(astra.input, ["text", "image"]);
+  assert.deepEqual((astra.cost as { input: number; output: number }).input, 8);
+  assert.equal(astra.api, "openai-responses");
+  assert.deepEqual({ ...byId("bts/gpt-6.3-astra"), id: astra.id }, astra, "the routing-prefixed id resolves the same bundled entry and keeps its id");
+  assert.deepEqual(snapshot.bundledModelIds, ["bts/gpt-6.3-astra", "gpt-6.3-astra"]);
+  assert.deepEqual(snapshot.built.stats.unmatchedModelIds, ["mystery-model"]);
+  assert.deepEqual([snapshot.built.stats.total, snapshot.built.stats.enriched, snapshot.built.stats.unmatched], [4, 3, 1]);
+  assert.equal(Object.values(snapshot.built.stats.matchMethods).reduce((sum, count) => sum + count, 0), 3, "match methods count every enriched model once");
+  // The snapshot stays authoritative for what it knows; unknown models keep the upstream defaults.
+  assert.deepEqual(byId("gpt-6.2-astra"), before.byId("gpt-6.2-astra"), "a model the snapshot matches builds exactly as upstream (not from the bundled 999000)");
+  assert.equal(byId("gpt-6.2-astra").contextWindow, 1_050_000);
+  assert.deepEqual(byId("mystery-model"), before.byId("mystery-model"));
+  assert.equal(snapshot.metadataSource, "cache");
+  assert.deepEqual((globalThis as Record<symbol, unknown>)[patched.catalog.METADATA_STATE_KEY!], {
+    providerName: "cliproxyapi", metadataSource: "cache", metadataUpdatedAt: fetchedAt,
+    unmatchedModelIds: ["mystery-model"], bundledModelIds: ["bts/gpt-6.3-astra", "gpt-6.3-astra"],
+  }, "the state src/metadata.ts reads");
+  assert.equal(patched.catalog.METADATA_STATE_KEY, Symbol.for("pi-cliproxyapi-bundle.metadata-state"));
+});
+
+test("the fill changes nothing without a snapshot, with metadata disabled, with an unreadable bundled catalog, or when the snapshot knows every model", async () => {
+  // What the same (overlaid) provider builds from one catalog alone.
+  const single = (catalog: Record<string, unknown>) => patched.build(CPA_MODELS, catalog, {}, "full", {}, "openrouter");
+  const noSnapshot = await loadCatalog(patched, {});
+  assert.equal(noSnapshot.snapshot.metadataSource, "bundled");
+  assert.deepEqual(noSnapshot.snapshot.bundledModelIds, [], "the bundled catalog is already the source");
+  assert.equal(noSnapshot.byId("gpt-6.2-astra").contextWindow, 999_000);
+  assert.deepEqual(noSnapshot.snapshot.built, single(BUNDLED_CATALOG));
+
+  const disabled = await loadCatalog(patched, { snapshot: OLD_SNAPSHOT, modelsDevEnabled: false });
+  assert.equal(disabled.snapshot.metadataSource, "disabled");
+  assert.deepEqual(disabled.snapshot.built, single({}), "every model on the provider defaults, as upstream");
+  assert.deepEqual(disabled.snapshot.bundledModelIds, []);
+
+  const unreadable = await loadCatalog(patched, { snapshot: OLD_SNAPSHOT, bundled: "unreadable" });
+  assert.deepEqual(unreadable.snapshot.built, single(OLD_SNAPSHOT), "the snapshot-only result, no error");
+  assert.deepEqual(unreadable.snapshot.bundledModelIds, []);
+
+  const fresh = { ...OLD_SNAPSHOT, "openai/gpt-6.3-astra": GPT("gpt-6.3-astra", 700_000) };
+  const known = await loadCatalog(patched, { snapshot: fresh });
+  assert.equal(known.byId("gpt-6.3-astra").contextWindow, 700_000, "the snapshot's own entry wins over the bundled one");
+  assert.deepEqual(known.snapshot.bundledModelIds, []);
+  assert.deepEqual(known.snapshot.built, single(fresh));
+});
+
+test("fillUnmatchedFromBundled builds only the unmatched models again and leaves a result with nothing to fill untouched", () => {
+  const fill = patched.catalog.fillUnmatchedFromBundled!;
+  const snapshotBuilt = patched.build(CPA_MODELS, OLD_SNAPSHOT, {}, "full", {}, "openrouter");
+  const asked: string[][] = [];
+  const result = fill(snapshotBuilt, CPA_MODELS, (models) => { asked.push(models.map(model => model.id)); return patched.build(models, BUNDLED_CATALOG, {}, "full", {}, "openrouter"); });
+  assert.deepEqual(asked, [["bts/gpt-6.3-astra", "gpt-6.3-astra", "mystery-model"]], "matched models are not rebuilt");
+  assert.deepEqual(result.bundledModelIds, ["bts/gpt-6.3-astra", "gpt-6.3-astra"]);
+  assert.deepEqual(result.built.models.map(model => model.id), CPA_MODELS.map(model => model.id), "order is kept");
+  assert.notEqual(result.built, snapshotBuilt, "the input result is not mutated");
+  assert.deepEqual(snapshotBuilt.stats.unmatchedModelIds, ["bts/gpt-6.3-astra", "gpt-6.3-astra", "mystery-model"]);
+
+  const nothing = fill(snapshotBuilt, CPA_MODELS, (models) => patched.build(models, {}, {}, "full", {}, "openrouter"));
+  assert.equal(nothing.built, snapshotBuilt);
+  assert.deepEqual(nothing.bundledModelIds, []);
+  const complete = patched.build([CPA_MODELS[1]!], OLD_SNAPSHOT, {}, "full", {}, "openrouter");
+  assert.equal(fill(complete, [CPA_MODELS[1]!], () => { throw new Error("not called"); }).built, complete);
+});
+
 test("the generated copy is reused, replaces only the listed file, and old copies are removed after a day", () => {
   const target = join(root, "reuse");
   const first = prepareProviderOverlay({ providerDir, targetRoot: target });
@@ -202,7 +318,8 @@ test("the generated copy is reused, replaces only the listed file, and old copie
   assert.equal(statSync(join(dir, ".overlay.json")).mtimeMs, stamp, "not rebuilt");
   assert.equal(readFileSync(join(dir, "src", "matching.ts"), "utf8"), readFileSync(join(packageDir, "overlay", "pi-cliproxyapi-provider", "src", "matching.ts"), "utf8"));
   assert.equal(readFileSync(join(dir, "src", "registration.ts"), "utf8"), readFileSync(join(packageDir, "overlay", "pi-cliproxyapi-provider", "src", "registration.ts"), "utf8"));
-  for (const file of ["src/provider.ts", "src/catalog.ts", "src/runtime.ts", "extensions/index.ts", "data/models-dev-fallback.json", "LICENSE", "package.json"]) {
+  assert.equal(readFileSync(join(dir, "src", "catalog.ts"), "utf8"), readFileSync(join(packageDir, "overlay", "pi-cliproxyapi-provider", "src", "catalog.ts"), "utf8"));
+  for (const file of ["src/provider.ts", "src/cache.ts", "src/models-dev.ts", "src/runtime.ts", "src/commands.ts", "extensions/index.ts", "data/models-dev-fallback.json", "LICENSE", "package.json"]) {
     assert.ok(readFileSync(join(dir, file)).equals(readFileSync(join(providerDir, file))), `${file} is the installed copy`);
   }
 
@@ -216,7 +333,7 @@ test("the generated copy is reused, replaces only the listed file, and old copie
   assert.equal(existsSync(fresh), true, "a copy a running Pi may still use is kept");
 });
 
-test("the overlaid matching.ts and registration.ts typecheck against the package they are copied into", { timeout: 120_000 }, () => {
+test("the overlaid matching.ts, registration.ts and catalog.ts typecheck against the package they are copied into", { timeout: 120_000 }, () => {
   // The production location (<bundle>/.provider-overlay), where the provider's Pi peers resolve.
   const production = prepareProviderOverlay({ providerDir });
   assert.equal(production.status, "applied", JSON.stringify(production));
@@ -225,6 +342,7 @@ test("the overlaid matching.ts and registration.ts typecheck against the package
   const result = spawnSync(process.execPath, [tsc, "--ignoreConfig", "--noEmit", "--strict", "--target", "ES2023", "--module", "NodeNext",
     "--moduleResolution", "NodeNext", "--allowImportingTsExtensions", "--verbatimModuleSyntax", "--erasableSyntaxOnly", "--skipLibCheck",
     "--types", "node", "--typeRoots", join(packageDir, "node_modules", "@types"),
-    join(copy, "src", "matching.ts"), join(copy, "src", "provider.ts"), join(copy, "src", "registration.ts"), join(copy, "src", "runtime.ts"), join(copy, "src", "model-ui.ts")], { cwd: packageDir, encoding: "utf8" });
+    join(copy, "src", "matching.ts"), join(copy, "src", "provider.ts"), join(copy, "src", "registration.ts"), join(copy, "src", "catalog.ts"), join(copy, "src", "runtime.ts"),
+    join(copy, "src", "commands.ts"), join(copy, "src", "model-ui.ts"), join(copy, "extensions", "index.ts")], { cwd: packageDir, encoding: "utf8" });
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 });

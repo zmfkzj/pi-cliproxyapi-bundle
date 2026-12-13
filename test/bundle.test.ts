@@ -70,8 +70,10 @@ test("PI_CLIPROXYAPI_BUNDLED forces on or off; auto follows the settings", (t) =
 function fakePi() {
   const commands: string[] = [];
   const channels: string[] = [];
-  const pi = { registerCommand: (name: string) => { commands.push(name); }, events: { on: (channel: string) => { channels.push(channel); return () => {}; } } };
-  return { pi: pi as never, commands, channels };
+  const handlers: string[] = [];
+  const pi = { registerCommand: (name: string) => { commands.push(name); }, events: { on: (channel: string) => { channels.push(channel); return () => {}; } },
+    on: (event: string) => { handlers.push(event); } };
+  return { pi: pi as never, commands, channels, handlers };
 }
 
 test("the bundle runs the upstream entry, or nothing; /cliproxyapi-bundle is registered either way", async (t) => {
@@ -84,11 +86,13 @@ test("the bundle runs the upstream entry, or nothing; /cliproxyapi-bundle is reg
   assert.deepEqual(calls, ["index"]);
   assert.deepEqual(bundled.commands, ["cliproxyapi-bundle"]);
   assert.deepEqual(bundled.channels, ["oh-my-pi-extensions:dependencies"]);
+  assert.deepEqual(bundled.handlers, ["session_start", "model_select"], "the fallback-limits warning watches the active model");
   s.settings(s.global, [`npm:${PACKAGE_NAME}`]);
   const separate = fakePi();
   await createCliproxyapiBundle(base)(separate.pi);
   assert.deepEqual(calls, ["index"], "nothing more when installed on its own");
   assert.deepEqual(separate.commands, ["cliproxyapi-bundle"], "the maintenance command stays available");
+  assert.deepEqual(separate.handlers, [], "no warning without the bundled provider");
   s.settings(s.global, []);
   const off = fakePi();
   await createCliproxyapiBundle({ ...base, env: { PI_CLIPROXYAPI_BUNDLED: "off" } })(off.pi);
