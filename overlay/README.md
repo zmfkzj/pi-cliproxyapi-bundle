@@ -59,9 +59,9 @@ The overlay's `setSnapshot` now does this for a snapshot-backed build:
 
 Nothing changes when the snapshot is missing (the bundled catalog is already the source), when models.dev metadata is disabled, or when the bundled catalog cannot be read. `/cliproxyapi refresh metadata` still renews the snapshot and is still the way to pick up changed limits or prices of models the snapshot already knows.
 
-The overlay also publishes what the last snapshot says under `Symbol.for("pi-cliproxyapi-bundle.metadata-state")` on `globalThis`: the provider name, the snapshot's source and fetch time, the models left unmatched, and the models described by the bundled catalog. The bundle reads it in `src/metadata.ts`:
+The overlay also publishes what the last snapshot says under `Symbol.for("pi-cliproxyapi-bundle.metadata-state")` on `globalThis`: the provider name, the snapshot's source and fetch time, the models left unmatched, the models described by the bundled catalog, and the output limit an unmatched model is registered with. The bundle reads it in `src/metadata.ts`:
 
-- **Warning for the active model.** When a session starts on, or switches to, a model that is still unmatched, the bundle warns once per model: the model is on fallback limits and price 0, and how to fix it. Without a UI the warning goes to stderr.
+- **Warning for the active model.** When a session starts on, or switches to, a model that is still unmatched and still has the fallback output limit, the bundle warns once per model: the model is on fallback limits and price 0, and how to fix it. Without a UI the warning goes to stderr. An unmatched model whose limits were set by hand is not warned about. That covers CLIProxyAPI aliases such as `claude-opus-5-5-high` with `modelOverrides` in the provider's config or in Pi's `models.json`: their limits are the user's choice, although their price stays 0.
 - **`/cliproxyapi-bundle doctor`.** The `model metadata` item warns when the snapshot does not know models the installed catalog describes (run `/cliproxyapi refresh metadata`), and counts the models without metadata.
 
 ## Updating

@@ -8,7 +8,7 @@
 
 ### Added
 
-- A one-time warning when the session's active model has no models.dev metadata and is registered with fallback limits.
+- A one-time warning when the session's active model has no models.dev metadata and still runs on the fallback limits (not for models whose limits were set with `modelOverrides`).
 - `/cliproxyapi-bundle doctor` reports `model metadata`: the snapshot's age, models described by the installed catalog instead of the snapshot, and models without metadata.
 
 ### Changed

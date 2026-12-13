@@ -20,6 +20,8 @@ export interface MetadataState {
   unmatchedModelIds: string[];
   /** Models the snapshot does not know, described by the package's bundled catalog. */
   bundledModelIds: string[];
+  /** The output limit an unmatched model is registered with; a model whose limits the user set no longer has it. */
+  fallbackMaxTokens: number;
 }
 
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((entry) => typeof entry === "string");
@@ -29,6 +31,7 @@ export function readMetadataState(scope: object = globalThis): MetadataState | u
   const value = (scope as Record<symbol, unknown>)[METADATA_STATE_KEY] as Partial<MetadataState> | undefined;
   if (!value || typeof value !== "object" || typeof value.providerName !== "string") return undefined;
   if (!strings(value.unmatchedModelIds) || !strings(value.bundledModelIds)) return undefined;
+  if (typeof value.fallbackMaxTokens !== "number" || !Number.isFinite(value.fallbackMaxTokens)) return undefined;
   if (value.metadataSource !== "cache" && value.metadataSource !== "bundled" && value.metadataSource !== "disabled") return undefined;
   return value as MetadataState;
 }
@@ -38,13 +41,19 @@ export interface ActiveModel { provider?: string; id?: string; contextWindow?: n
 const count = (value: number | undefined) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("en-US") : "unknown";
 
 /**
- * The warning for an active model that has no models.dev metadata, or undefined when the model is described (or is not
- * this provider's). Such a model is registered with the provider's fallback limits and price 0: Pi cuts responses short
- * once a session reaches the registered context window, and its usage is recorded as free.
+ * The warning for an active model that has no models.dev metadata and still runs on the provider's fallback limits, or
+ * undefined when the model is described, is not this provider's, or has limits the user set. Such a model is registered
+ * with the fallback limits and price 0: Pi cuts responses short once a session reaches the registered context window,
+ * and its usage is recorded as free.
+ *
+ * A model whose limits were set by hand (the provider's or Pi's `modelOverrides`, e.g. a CLIProxyAPI alias such as
+ * `claude-opus-5-5-high`) is unmatched as well, but its output limit is no longer the fallback one: it is not warned
+ * about, since the registered limits are the user's choice.
  */
 export function fallbackLimitsNotice(state: MetadataState | undefined, model: ActiveModel | undefined): string | undefined {
   if (!state || !model?.id || model.provider !== state.providerName) return undefined;
   if (state.metadataSource === "disabled" || !state.unmatchedModelIds.includes(model.id)) return undefined;
+  if (model.maxTokens !== undefined && model.maxTokens !== state.fallbackMaxTokens) return undefined;
   return `${state.providerName}/${model.id} has no models.dev metadata: it is registered with fallback limits `
     + `(context ${count(model.contextWindow)}, output ${count(model.maxTokens)} tokens, price 0). `
     + "Pi shortens responses as a session nears that context size and records the usage as free. "
@@ -91,7 +100,7 @@ export function metadataItem(state: MetadataState | undefined, now = Date.now())
     ? `the models.dev snapshot${state.metadataUpdatedAt !== undefined ? ` (${age(state.metadataUpdatedAt, now)})` : ""}`
     : "the installed catalog (no models.dev snapshot yet)";
   const unmatched = state.unmatchedModelIds.length
-    ? `; ${state.unmatchedModelIds.length} model${state.unmatchedModelIds.length === 1 ? " without metadata uses" : "s without metadata use"} fallback limits and price 0 (list: /cliproxyapi aliases)`
+    ? `; ${state.unmatchedModelIds.length} model${state.unmatchedModelIds.length === 1 ? " without metadata uses" : "s without metadata use"} fallback limits and price 0 unless overridden (list: /cliproxyapi aliases)`
     : "";
   if (state.bundledModelIds.length) {
     return { name, status: "warn", optional: true,

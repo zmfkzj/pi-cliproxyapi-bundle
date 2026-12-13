@@ -7,7 +7,7 @@ import { readCache, writeCache, type CacheEnvelope } from "./cache.ts";
 import { fetchCpaModels, parseCpaModelsCache, type CpaModel } from "./cpa.ts";
 import { fetchModelsDevCatalog, hasSourceProviderMetadata, parseModelsDevCatalog, readBundledModelsDevFallback } from "./models-dev.ts";
 import type { MetadataMatchMethod } from "./matching.ts";
-import { buildProviderModels, type BuildProviderModelsResult } from "./provider.ts";
+import { PI_MODEL_DEFAULTS, buildProviderModels, type BuildProviderModelsResult } from "./provider.ts";
 import type { Gpt56ContextWindowMode } from "./settings.ts";
 import type { CpaProviderConfig, ModelsDevCatalog } from "./types.ts";
 
@@ -127,6 +127,11 @@ export interface MetadataState {
   unmatchedModelIds: string[];
   /** Models the snapshot does not know, described by the bundled catalog. */
   bundledModelIds: string[];
+  /**
+   * The output limit an unmatched model is registered with. A model that still has it runs on the fallback limits; one
+   * whose limits the user set (the provider's or Pi's `modelOverrides`) no longer has it.
+   */
+  fallbackMaxTokens: number;
 }
 // --- pi-cliproxyapi-bundle overlay (end) ---
 
@@ -327,6 +332,7 @@ export class ProviderCatalog {
       ...(metadataUpdatedAt !== undefined ? { metadataUpdatedAt } : {}),
       unmatchedModelIds: [...built.stats.unmatchedModelIds],
       bundledModelIds: [...bundledModelIds],
+      fallbackMaxTokens: PI_MODEL_DEFAULTS.maxTokens,
     };
     (globalThis as Record<symbol, unknown>)[METADATA_STATE_KEY] = state;
     return this.snapshot;

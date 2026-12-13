@@ -10,7 +10,8 @@ const DAY = 86_400_000;
 const NOW = Date.parse("2026-12-13T03:00:00Z");
 const STATE: MetadataState = {
   providerName: "cliproxyapi", metadataSource: "cache", metadataUpdatedAt: NOW - 20 * DAY,
-  unmatchedModelIds: ["gpt-6.4-astra", "gpt-image-2.6"], bundledModelIds: ["bts/gpt-6.3-astra", "gpt-6.3-astra"],
+  unmatchedModelIds: ["gpt-6.4-astra", "gpt-image-2.6", "claude-opus-5-5-high"], bundledModelIds: ["bts/gpt-6.3-astra", "gpt-6.3-astra"],
+  fallbackMaxTokens: 16_384,
 };
 const scopeOf = (state: unknown) => ({ [METADATA_STATE_KEY]: state });
 /** The provider's defaults for an unmatched GPT-6 model. */
@@ -19,7 +20,8 @@ const UNMATCHED = { provider: "cliproxyapi", id: "gpt-6.4-astra", contextWindow:
 test("the published state is read as is; a missing or malformed one is ignored", () => {
   assert.deepEqual(readMetadataState(scopeOf(STATE)), STATE);
   assert.equal(readMetadataState({}), undefined, "nothing published (overlay skipped, separate install)");
-  for (const bad of [null, "x", { ...STATE, providerName: 1 }, { ...STATE, unmatchedModelIds: [1] }, { ...STATE, bundledModelIds: "a" }, { ...STATE, metadataSource: "other" }]) {
+  for (const bad of [null, "x", { ...STATE, providerName: 1 }, { ...STATE, unmatchedModelIds: [1] }, { ...STATE, bundledModelIds: "a" }, { ...STATE, metadataSource: "other" },
+    { ...STATE, fallbackMaxTokens: undefined }]) {
     assert.equal(readMetadataState(scopeOf(bad)), undefined, JSON.stringify(bad));
   }
 });
@@ -33,6 +35,12 @@ test("only an active model of this provider without metadata gets the warning, w
   assert.equal(fallbackLimitsNotice(STATE, { ...UNMATCHED, id: "gpt-6.3-astra" }), undefined, "described by the installed catalog");
   assert.equal(fallbackLimitsNotice(STATE, { ...UNMATCHED, id: "gpt-6.2-astra" }), undefined, "described by the snapshot");
   assert.equal(fallbackLimitsNotice(STATE, { ...UNMATCHED, provider: "openai" }), undefined, "another provider's model of the same id");
+  // Observed right after the first rollout: the user's default model is a CLIProxyAPI alias with limits set in models.json.
+  assert.equal(fallbackLimitsNotice(STATE, { provider: "cliproxyapi", id: "claude-opus-5-5-high", contextWindow: 1_000_000, maxTokens: 128_000 }), undefined,
+    "unmatched, but its limits were set by hand: no warning");
+  assert.match(fallbackLimitsNotice(STATE, { provider: "cliproxyapi", id: "claude-opus-5-5-high", contextWindow: 1_000_000, maxTokens: 16_384 }) ?? "", /output 16,384 tokens/,
+    "only the window was overridden: the output limit is still the fallback one");
+  assert.match(fallbackLimitsNotice(STATE, { provider: "cliproxyapi", id: "gpt-6.4-astra" }) ?? "", /context unknown, output unknown tokens/, "limits not reported by the host");
   assert.equal(fallbackLimitsNotice({ ...STATE, metadataSource: "disabled" }, UNMATCHED), undefined, "metadata is off by choice");
   assert.equal(fallbackLimitsNotice(undefined, UNMATCHED), undefined);
   assert.equal(fallbackLimitsNotice(STATE, undefined), undefined);
@@ -75,14 +83,14 @@ test("doctor item: a snapshot older than the installed catalog warns with the re
   assert.deepEqual(metadataItem(STATE, NOW), {
     name: "model metadata", status: "warn", optional: true,
     detail: "the models.dev snapshot (20 days old) does not know 2 models (bts/gpt-6.3-astra, gpt-6.3-astra); the installed catalog describes them; "
-      + "2 models without metadata use fallback limits and price 0 (list: /cliproxyapi aliases)",
+      + "3 models without metadata use fallback limits and price 0 unless overridden (list: /cliproxyapi aliases)",
     action: "Run /cliproxyapi refresh metadata to renew the snapshot",
   });
   const many = metadataItem({ ...STATE, unmatchedModelIds: [], bundledModelIds: Array.from({ length: 11 }, (_, index) => `m${index}`) }, NOW);
   assert.match(many?.detail ?? "", /does not know 11 models \(m0, m1, m2, m3, m4, m5, m6, m7, and 3 more\); the installed catalog describes them$/);
   assert.deepEqual(metadataItem({ ...STATE, bundledModelIds: [], unmatchedModelIds: ["gpt-image-2.6"], metadataUpdatedAt: NOW - 3_600_000 }, NOW),
-    { name: "model metadata", status: "ok", detail: "metadata from the models.dev snapshot (less than a day old); 1 model without metadata uses fallback limits and price 0 (list: /cliproxyapi aliases)" });
-  assert.deepEqual(metadataItem({ providerName: "cpa", metadataSource: "bundled", unmatchedModelIds: [], bundledModelIds: [] }, NOW),
+    { name: "model metadata", status: "ok", detail: "metadata from the models.dev snapshot (less than a day old); 1 model without metadata uses fallback limits and price 0 unless overridden (list: /cliproxyapi aliases)" });
+  assert.deepEqual(metadataItem({ providerName: "cpa", metadataSource: "bundled", unmatchedModelIds: [], bundledModelIds: [], fallbackMaxTokens: 16_384 }, NOW),
     { name: "model metadata", status: "ok", detail: "metadata from the installed catalog (no models.dev snapshot yet)" });
   assert.match(metadataItem({ ...STATE, metadataSource: "disabled" }, NOW)?.detail ?? "", /models\.dev metadata is disabled/);
   assert.equal(metadataItem(undefined, NOW), undefined);

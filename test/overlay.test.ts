@@ -260,8 +260,9 @@ test("reported failure: a model newer than the models.dev snapshot gets the inst
   assert.equal(snapshot.metadataSource, "cache");
   assert.deepEqual((globalThis as Record<symbol, unknown>)[patched.catalog.METADATA_STATE_KEY!], {
     providerName: "cliproxyapi", metadataSource: "cache", metadataUpdatedAt: fetchedAt,
-    unmatchedModelIds: ["mystery-model"], bundledModelIds: ["bts/gpt-6.3-astra", "gpt-6.3-astra"],
+    unmatchedModelIds: ["mystery-model"], bundledModelIds: ["bts/gpt-6.3-astra", "gpt-6.3-astra"], fallbackMaxTokens: 16_384,
   }, "the state src/metadata.ts reads");
+  assert.equal(byId("mystery-model").maxTokens, 16_384, "the published fallback output limit is the one an unmatched model is registered with");
   assert.equal(patched.catalog.METADATA_STATE_KEY, Symbol.for("pi-cliproxyapi-bundle.metadata-state"));
 });
 
