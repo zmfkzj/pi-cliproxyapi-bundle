@@ -15,6 +15,7 @@ import { isolateProvider } from "./helpers/offline-provider.ts";
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CATALOG = { object: "list", data: [
   { id: "gpt-6-astra", object: "model", owned_by: "openai" },
+  ...["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "team/gpt-6.3-astra"].map(id => ({ id, object: "model", owned_by: "openai" })),
   { id: "claude-opus-4-6", object: "model", owned_by: "anthropic" },
   { id: "fake-model", object: "model", owned_by: "local" },
   { id: "claude-opus-5-5", object: "model", owned_by: "anthropic" },
@@ -25,7 +26,7 @@ const CATALOG = { object: "list", data: [
 ] };
 
 async function start(t: TestContext, options: { separateInstall?: boolean; loadSeparate?: boolean; bundled?: string; config?: Record<string, unknown>;
-  auth?: Record<string, unknown>; envKey?: false;
+  auth?: Record<string, unknown>; envKey?: false; modelsJson?: Record<string, unknown>;
   /** A persistent models.dev snapshot (`~/.cache/pi-cliproxyapi-provider/models-dev-api.json`) present before the provider starts. */
   snapshot?: { fetchedAt: number; data: Record<string, unknown> } } = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi cliproxyapi it "));
@@ -33,6 +34,7 @@ async function start(t: TestContext, options: { separateInstall?: boolean; loadS
   mkdirSync(agentDir, { recursive: true });
   if (options.separateInstall) writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [`npm:${PACKAGE_NAME}`] }));
   if (options.auth) writeFileSync(join(agentDir, "auth.json"), JSON.stringify(options.auth), { mode: 0o600 });
+  if (options.modelsJson) writeFileSync(join(agentDir, "models.json"), JSON.stringify(options.modelsJson));
   const requests: { url: string; auth: string | undefined }[] = [];
   const server: Server = createServer((request, response) => {
     requests.push({ url: request.url ?? "", auth: request.headers.authorization });
@@ -114,7 +116,7 @@ test("through the source overlay, a routing-prefixed Claude id registers the Ant
   assert.ok(routed.thinkingLevelMap?.high, "high effort is available");
   for (const key of ["input", "cost", "contextWindow", "maxTokens", "baseUrl", "compat"] as const) assert.deepEqual(routed[key], plain[key], key);
   const text = await doctor(h);
-  assert.match(text, /\[ok\] provider source overlay: pi-cliproxyapi-provider \d+\.\d+\.\d+ with src\/matching\.ts, src\/registration\.ts, src\/catalog\.ts from overlay\//);
+  assert.match(text, /\[ok\] provider source overlay: pi-cliproxyapi-provider \d+\.\d+\.\d+ with src\/matching\.ts, src\/registration\.ts, src\/catalog\.ts, src\/codex-compat\.ts from overlay\//);
   assert.match(text, /\[ok\] model metadata: metadata from the installed catalog \(no models\.dev snapshot yet\); \d+ models? without metadata uses? fallback limits/);
 });
 
@@ -167,6 +169,33 @@ test("through the source overlay, the measured Gemini 4 Neon models carry a 2400
   // A second, offline refresh (Pi's refresh of every provider when one registers) keeps it.
   await h.session.modelRuntime.refresh({ providers: ["cpa"], allowNetwork: false });
   assert.deepEqual(model("gemini-4-neon-xhigh").promptCache, { short: 2400, long: 2400 });
+});
+
+test("Responses tool compatibility and models.json opt-out survive discovery and offline refresh", { timeout: 60_000 }, async t => {
+  const provider = "cliproxyapi";
+  const disabled = { supportsMidConvoSystemMessages: false, supportsAdditionalTools: false };
+  const h = await start(t, {
+    config: { providerName: provider },
+    modelsJson: { providers: { [provider]: { modelOverrides: { "gpt-6.2-sol": { compat: disabled } } } } },
+  });
+  const runtime = h.session.modelRuntime;
+  const check = () => {
+    for (const id of ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"]) {
+      const model = runtime.getModel(provider, id);
+      assert.equal(model?.api, "openai-responses", id);
+      const flags = id === "gpt-6.2-sol" ? disabled : { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true };
+      assert.deepEqual(model?.compat, { ...flags, supportsStrictMode: false }, id);
+    }
+    for (const id of ["gpt-6-astra", "team/gpt-6.3-astra", "fake-model"]) {
+      assert.deepEqual(runtime.getModel(provider, id)?.compat, { supportsStrictMode: false }, id);
+    }
+  };
+  await h.discover(provider);
+  check();
+  const result = await runtime.refresh({ providers: [provider], allowNetwork: false });
+  assert.equal(result.errors.size, 0);
+  check();
+  assert.deepEqual(h.errors, []);
 });
 
 test("migration: providerName in the provider's config keeps cliproxyapi/<model> ids", { timeout: 60_000 }, async (t) => {

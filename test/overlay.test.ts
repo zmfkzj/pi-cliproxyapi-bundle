@@ -1,7 +1,7 @@
 // The source overlay of pi-cliproxyapi-provider (src/overlay.ts, overlay/): the routing-prefix metadata fix in
 // src/matching.ts, checked through the provider's own buildProviderModels in a generated copy of the installed package,
-// against an unmodified copy of the same package, the measured prompt-cache lifetimes in src/registration.ts
-// (normalizeProviderModels), and the bundled-catalog fill of models the models.dev snapshot does not know in
+// against an unmodified copy of the same package, the measured prompt-cache lifetimes and verified Responses tool
+// behavior in src/registration.ts and src/codex-compat.ts, and the bundled-catalog fill of models the snapshot lacks in
 // src/catalog.ts (ProviderCatalog). The real Pi loader and stream paths are covered in pi-load.test.ts and pi-stream.test.ts.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -33,6 +33,7 @@ type Match = (cpa: { id: string; owned_by?: string }, catalog: Record<string, un
   => { metadataId: string; method: string } | undefined;
 
 type Normalize = (models: Model[], providerBaseUrl?: string) => (Model & { promptCache?: { short?: number; long?: number }; baseUrl?: string; compat?: Record<string, unknown> })[];
+type Rewrite = (payload: unknown, model: { provider: string; api: string; id: string }, providerName: string) => unknown;
 type Snapshot = { metadataSource: string; metadataUpdatedAt?: number; built: Built & { stats: { total: number; enriched: number; unmatched: number } }; bundledModelIds?: string[] };
 type CatalogModule = {
   ProviderCatalog: new (options: { config: Record<string, unknown>; gpt56ContextWindow: string; bundledModelsDevPath: string }) => { load(): Promise<Snapshot> };
@@ -44,6 +45,7 @@ const load = async (dir: string) => ({
   build: (await import(pathToFileURL(join(dir, "src", "provider.ts")).href)).buildProviderModels as Build,
   match: (await import(pathToFileURL(join(dir, "src", "matching.ts")).href)).findMetadataMatch as Match,
   normalize: (await import(pathToFileURL(join(dir, "src", "registration.ts")).href)).normalizeProviderModels as Normalize,
+  rewrite: (await import(pathToFileURL(join(dir, "src", "codex-compat.ts")).href)).rewriteCodexCompatibleToolPayload as Rewrite,
   catalog: await import(pathToFileURL(join(dir, "src", "catalog.ts")).href) as CatalogModule,
   config: (await import(pathToFileURL(join(dir, "src", "config.ts")).href)) as { DEFAULT_CONFIG: Record<string, unknown>; providerCacheKey(config: { providerName: string; baseUrl: string }): string },
 });
@@ -174,12 +176,12 @@ test("guard: the overlay applies only to the upstream file it was written for, a
   assert.equal(prepareProviderOverlay({ providerDir: other, targetRoot: join(root, "other") }).status, "skipped");
 });
 
-test("registration: the measured Gemini 4 Neon models (also routing-prefixed) get a 2400 s promptCache; every other model normalizes as before", () => {
+test("registration: the measured Gemini 4 Neon models (also routing-prefixed) get a 2400 s promptCache; unrelated models normalize as before", () => {
   const model = (id: string, api = "openai-completions", extra: Record<string, unknown> = {}): Model => ({ id, name: id, reasoning: true, api, input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_048_576, maxTokens: 65_536, ...extra });
   const measured = ["gemini-4-neon-xhigh", "gemini-4-neon-high", "bts/gemini-4-neon-xhigh", "team/bts/gemini-4-neon-high", "Gemini-4-Neon-XHigh"];
   const others = [model("gemini-4-neon-low"), model("gemini-4-neon"), model("gemini-3-flash"), model("gemini-4-neon-xhigh-preview"), model("x-gemini-4-neon-xhigh"),
-    model("claude-opus-5-5", "anthropic-messages"), model("bts/claude-opus-5-5", "anthropic-messages"), model("gpt-6.2-astra", "openai-responses")];
+    model("claude-opus-5-5", "anthropic-messages"), model("bts/claude-opus-5-5", "anthropic-messages"), model("gpt-6-astra", "openai-responses")];
   const models = [...measured.map(id => model(id)), ...others];
   const base = "http://127.0.0.1:8317/v1";
   const after = patched.normalize(models, base);
@@ -200,6 +202,42 @@ test("registration: the measured Gemini 4 Neon models (also routing-prefixed) ge
   assert.deepEqual(own.promptCache, { short: 600 });
   after[0]!.promptCache!.short = 1;
   assert.deepEqual(patched.normalize([model("gemini-4-neon-xhigh")])[0]!.promptCache, { short: 2400, long: 2400 });
+});
+
+test("registration: only exact verified Responses IDs get anchored tools; explicit compat wins and effort is unchanged", () => {
+  const base = one(patched.build, "gpt-6.3-astra", "openai").model;
+  const verified = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"].map(id => ({ ...base, id, api: "openai-responses" }));
+  const nonTargets = [
+    ...["bts/gpt-6.3-astra", "openai/gpt-6.2-sol", "gpt-6.2-astra-preview", "GPT-6.3-ASTRA", "gpt-6.3-sol"].map(id => ({ ...verified[0]!, id })),
+    ...[undefined, "openai-completions", "anthropic-messages", "openai-codex-responses", "azure-openai-responses"].map(api => ({ ...verified[0]!, api })),
+  ];
+  assert.deepEqual(patched.normalize(nonTargets), baseline.normalize(nonTargets));
+  const defaults = { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true };
+  assert.deepEqual(patched.normalize(verified), baseline.normalize(verified).map(model => ({ ...model, compat: { ...defaults, ...model.compat } })));
+  for (const flag of Object.keys(defaults)) {
+    const compat = { [flag]: false, supportsMaxOutputTokens: false };
+    const model = { ...verified[0]!, compat };
+    assert.deepEqual(patched.normalize([model])[0]?.compat, { ...defaults, ...compat, supportsStrictMode: false });
+  }
+});
+
+test("Codex adapter: only function tools in verified developer batches change, without mutating the payload", () => {
+  const model = { provider: "cliproxyapi", api: "openai-responses", id: "gpt-6.3-astra" };
+  const fn = { type: "function", name: "echo", strict: false };
+  const custom = { type: "custom", name: "raw" };
+  const batch = { type: "additional_tools", role: "developer", tools: [fn, custom, null] };
+  const unrelated = [{ ...batch, role: "user" }, { ...batch, type: "tool_search_output" }, { ...batch, tools: null }, null];
+  const payload = { tools: [fn], input: [batch, ...unrelated] };
+  const original = structuredClone(payload);
+  const adapted = patched.rewrite(payload, model, model.provider);
+  const rewritten = { ...fn, strict: null };
+  assert.deepEqual(adapted, { tools: [rewritten], input: [{ ...batch, tools: [rewritten, custom, null] }, ...unrelated] });
+  assert.deepEqual(payload, original);
+  assert.equal(patched.rewrite(adapted, model, model.provider), undefined, "already adapted");
+  for (const other of [{ ...model, provider: "other" }, { ...model, id: "route/gpt-6.3-astra" }, { ...model, id: "gpt-6-astra" },
+    { ...model, api: "openai-codex-responses" }, { ...model, api: "openai-completions" }]) {
+    assert.deepEqual(patched.rewrite(payload, other, model.provider), baseline.rewrite(payload, other, model.provider));
+  }
 });
 
 // --- src/catalog.ts: bundled catalog for models the models.dev snapshot does not know ---
@@ -317,9 +355,9 @@ test("the generated copy is reused, replaces only the listed file, and old copie
   const stamp = statSync(join(dir, ".overlay.json")).mtimeMs;
   assert.deepEqual(prepareProviderOverlay({ providerDir, targetRoot: target }), first);
   assert.equal(statSync(join(dir, ".overlay.json")).mtimeMs, stamp, "not rebuilt");
-  assert.equal(readFileSync(join(dir, "src", "matching.ts"), "utf8"), readFileSync(join(packageDir, "overlay", "pi-cliproxyapi-provider", "src", "matching.ts"), "utf8"));
-  assert.equal(readFileSync(join(dir, "src", "registration.ts"), "utf8"), readFileSync(join(packageDir, "overlay", "pi-cliproxyapi-provider", "src", "registration.ts"), "utf8"));
-  assert.equal(readFileSync(join(dir, "src", "catalog.ts"), "utf8"), readFileSync(join(packageDir, "overlay", "pi-cliproxyapi-provider", "src", "catalog.ts"), "utf8"));
+  for (const file of Object.keys(readOverlayManifest().files)) {
+    assert.deepEqual(readFileSync(join(dir, file)), readFileSync(join(packageDir, "overlay", "pi-cliproxyapi-provider", file)), file);
+  }
   for (const file of ["src/provider.ts", "src/cache.ts", "src/models-dev.ts", "src/runtime.ts", "src/commands.ts", "extensions/index.ts", "data/models-dev-fallback.json", "LICENSE", "package.json"]) {
     assert.ok(readFileSync(join(dir, file)).equals(readFileSync(join(providerDir, file))), `${file} is the installed copy`);
   }
@@ -334,7 +372,7 @@ test("the generated copy is reused, replaces only the listed file, and old copie
   assert.equal(existsSync(fresh), true, "a copy a running Pi may still use is kept");
 });
 
-test("the overlaid matching.ts, registration.ts and catalog.ts typecheck against the package they are copied into", { timeout: 120_000 }, () => {
+test("the overlay files typecheck against the package they are copied into", { timeout: 120_000 }, () => {
   // The production location (<bundle>/.provider-overlay), where the provider's Pi peers resolve.
   const production = prepareProviderOverlay({ providerDir });
   assert.equal(production.status, "applied", JSON.stringify(production));
@@ -343,7 +381,7 @@ test("the overlaid matching.ts, registration.ts and catalog.ts typecheck against
   const result = spawnSync(process.execPath, [tsc, "--ignoreConfig", "--noEmit", "--strict", "--target", "ES2023", "--module", "NodeNext",
     "--moduleResolution", "NodeNext", "--allowImportingTsExtensions", "--verbatimModuleSyntax", "--erasableSyntaxOnly", "--skipLibCheck",
     "--types", "node", "--typeRoots", join(packageDir, "node_modules", "@types"),
-    join(copy, "src", "matching.ts"), join(copy, "src", "provider.ts"), join(copy, "src", "registration.ts"), join(copy, "src", "catalog.ts"), join(copy, "src", "runtime.ts"),
+    ...Object.keys(readOverlayManifest().files).map(file => join(copy, file)), join(copy, "src", "provider.ts"), join(copy, "src", "runtime.ts"),
     join(copy, "src", "commands.ts"), join(copy, "src", "model-ui.ts"), join(copy, "extensions", "index.ts")], { cwd: packageDir, encoding: "utf8" });
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 });

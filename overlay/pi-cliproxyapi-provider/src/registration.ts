@@ -1,6 +1,6 @@
 // pi-cliproxyapi-bundle overlay of pi-cliproxyapi-provider src/registration.ts (MIT, Copyright (c) 2026 Richard Hao,
-// github.com/0xRichardH/pi-cliproxyapi-provider). The upstream file is unchanged except for the measured prompt-cache
-// lifetimes in normalizeProviderModels (marked below); see overlay/README.md for provenance, guard and update procedure.
+// github.com/0xRichardH/pi-cliproxyapi-provider). Changes: measured prompt-cache lifetimes and verified Responses
+// tool compatibility in normalizeProviderModels; see overlay/README.md for provenance, guard and update procedure.
 import type { ModelPromptCache, RefreshModelsContext } from "@earendil-works/pi-ai";
 import type { ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import type { CpaProviderConfig } from "./types.ts";
@@ -58,6 +58,14 @@ function promptCacheOf(model: ProviderModelConfigLike): { promptCache?: ModelPro
 }
 // --- pi-cliproxyapi-bundle overlay (end) ---
 
+// pi-cliproxyapi-bundle overlay: verified with a second developer additional_tools item on CLIProxyAPI /responses.
+// Match the full ID: a credential-prefixed route can reach a different backend.
+const ANCHORED_TOOL_MODELS = new Set(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"]);
+
+export function supportsAnchoredTools(model: Pick<ProviderModelConfigLike, "id" | "api">): boolean {
+  return model.api === "openai-responses" && ANCHORED_TOOL_MODELS.has(model.id);
+}
+
 export function normalizeProviderModels(
   models: ProviderModelConfigLike[],
   providerBaseUrl?: string,
@@ -71,6 +79,10 @@ export function normalizeProviderModels(
     // rewrite destroys optional argument semantics for multi-mode extension
     // tools. Keep each model's API selection and disable only that rewrite.
     compat: {
+      // pi-cliproxyapi-bundle overlay: defaults only; keep explicit model compat and Pi's models.json overrides.
+      ...(supportsAnchoredTools(model)
+        ? { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true }
+        : {}),
       ...model.compat,
       supportsStrictMode: false,
       // Anthropic Messages models use the same adaptive thinking path pi uses

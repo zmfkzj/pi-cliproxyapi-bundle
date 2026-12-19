@@ -1,5 +1,5 @@
 // Offline integration, NOT paid/live-provider validation: a loopback server stands in for CLIProxyAPI, lists models and
-// scripts the SSE bytes. Pi's loader imports the installed pi-cliproxyapi-provider unchanged through this bundle; it
+// scripts the SSE bytes. Pi's loader imports the installed pi-cliproxyapi-provider through this bundle's overlay; it
 // registers the models (Codex GPT -> openai-responses, Claude -> anthropic-messages) and Pi's own API drivers stream them.
 // Pi executes the tool loop.
 import assert from "node:assert/strict";
@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 import type { AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Context } from "@earendil-works/pi-ai";
 import {
-  createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+  createAgentSession, createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
   type AgentSession, type AgentSessionEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -22,10 +22,12 @@ import { isolateProvider } from "./helpers/offline-provider.ts";
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PROVIDER = "cpa";
 const GPT = "gpt-6-astra";
+const ANCHORED_GPTS = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"];
 const CLAUDE = "claude-opus-4-6";
 /** A CLIProxyAPI credential-prefix route; its metadata comes from the bundle's source overlay. */
 const ROUTED_CLAUDE = "bts/claude-opus-5-5";
 const CATALOG = { object: "list", data: [{ id: GPT, object: "model", owned_by: "openai" }, { id: CLAUDE, object: "model", owned_by: "anthropic" },
+  ...ANCHORED_GPTS.map(id => ({ id, object: "model", owned_by: "openai" })),
   { id: ROUTED_CLAUDE, object: "model", owned_by: "anthropic" }] };
 const RESPONSES_PATH = "/v1/responses";
 const MESSAGES_PATH = "/v1/messages";
@@ -51,8 +53,8 @@ type WireRequest = { method: string | undefined; url: string | undefined; header
 type Frame = { type: string; [key: string]: unknown };
 type Reply = (request: WireRequest, response: ServerResponse, attempt: number) => Promise<void> | void;
 
-function toolFrames(fragments: string[], complete = true): Frame[] {
-  const item = { type: "function_call", id: "fc_echo_1", call_id: "call_echo_1", name: "echo", arguments: "", status: "in_progress" };
+function toolFrames(fragments: string[], complete = true, name = "echo"): Frame[] {
+  const item = { type: "function_call", id: `fc_${name}_1`, call_id: `call_${name}_1`, name, arguments: "", status: "in_progress" };
   const args = fragments.join("");
   const frames: Frame[] = [
     { type: "response.created", response: { id: "resp_tool", status: "in_progress" } },
@@ -108,7 +110,7 @@ async function sendSSE(response: ServerResponse, frames: Frame[], end = true): P
   if (end && !response.destroyed) response.end();
 }
 
-async function start(t: TestContext, reply: Reply, modelId = GPT) {
+async function start(t: TestContext, reply: Reply, modelId = GPT, deferredEcho = false) {
   const root = mkdtempSync(join(tmpdir(), "pi cliproxyapi stream "));
   const agentDir = join(root, "agent");
   mkdirSync(agentDir, { recursive: true });
@@ -169,9 +171,12 @@ async function start(t: TestContext, reply: Reply, modelId = GPT) {
   const loader = new DefaultResourceLoader({
     cwd: root, agentDir, settingsManager, additionalExtensionPaths: [packageDir],
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-    systemPromptOverride: () => INSTRUCTIONS,
+    systemPromptOverride: () => deferredEcho ? "Search for the echo tool, then call it." : INSTRUCTIONS,
     // Registered after the bundle, so it sees the payload after the provider's own before_provider_request adapter.
-    extensionFactories: [pi => { pi.on("before_provider_request", event => { payloads.push(structuredClone(event.payload)); }); }],
+    extensionFactories: [
+      ...(deferredEcho ? [createToolSearchExtension()] : []),
+      pi => { pi.on("before_provider_request", event => { payloads.push(structuredClone(event.payload)); }); },
+    ],
   });
   await loader.reload();
   assert.deepEqual(loader.getExtensions().errors, []);
@@ -184,6 +189,7 @@ async function start(t: TestContext, reply: Reply, modelId = GPT) {
     sessionManager: SessionManager.inMemory(root), noTools: "builtin",
     customTools: [{
       name: "echo", label: "Echo", description: "Echo test data", parameters: TOOL_PARAMETERS,
+      ...(deferredEcho ? { exposure: "deferred" as const, promptSnippet: "Echo test data" } : {}),
       execute: async (_id, args) => {
         executions.push(structuredClone(args));
         return { content: [{ type: "text", text: JSON.stringify(args) }], details: undefined };
@@ -196,7 +202,8 @@ async function start(t: TestContext, reply: Reply, modelId = GPT) {
   const model = session.modelRuntime.getModel(PROVIDER, modelId);
   assert.ok(model, "the actual installed provider registered its model");
   await session.setModel(model);
-  assert.deepEqual(session.getActiveToolNames(), ["echo"]);
+  if (deferredEcho) session.setActiveToolsByName(["tool_search"]);
+  assert.deepEqual(session.getActiveToolNames(), [deferredEcho ? "tool_search" : "echo"]);
   const events: AgentSessionEvent[] = [];
   session.subscribe(event => { events.push(structuredClone(event)); });
   return { session, model, origin, requests, catalogRequests, executions, events, payloads };
@@ -295,6 +302,52 @@ test("Codex GPT over Responses: fragmented arguments execute once and the result
   assert.deepEqual(JSON.parse(JSON.stringify(h.payloads)), h.requests.map(request => request.body), "the adapted payload reaches HTTP unchanged");
   assertSettled(h);
 });
+
+for (const id of ANCHORED_GPTS) {
+  test(`${id}: tool_search appends a callable strict-null tool without changing the Responses prefix`, { timeout: 30_000 }, async t => {
+    const h = await start(t, async (_request, response, attempt) => {
+      assert.ok(attempt <= 3, "only search, echo, and result continuation");
+      const frames = attempt === 1 ? toolFrames(['{"query":"echo"}'], true, "tool_search")
+        : attempt === 2 ? toolFrames(['{"text":"found"}']) : textFrames();
+      await sendSSE(response, frames);
+    }, id, true);
+    h.session.setThinkingLevel("high");
+    await h.session.prompt("Find echo and echo the word found.");
+    assert.deepEqual(assistantEnds(h).map(message => message.stopReason), ["toolUse", "toolUse", "stop"]);
+    assert.deepEqual(h.executions, [{ text: "found" }]);
+    assertSettled(h);
+    assert.equal(h.requests.length, 3);
+    const [initial, afterSearch, afterEcho] = h.requests.map(({ url, body }, index) => {
+      assert.equal(url, RESPONSES_PATH);
+      assert.equal(body.model, id);
+      assert.equal(body.tools, undefined, "no rebuilt top-level tool list");
+      assert.equal(body.prompt_cache_key, h.requests[0]!.body.prompt_cache_key);
+      assert.equal((body.reasoning as { effort: string }).effort, "high");
+      const input = body.input!;
+      assert.ok(!input.some(item => item.type === "configuration_update"));
+      const prefix = h.requests[index - 1]?.body.input ?? [];
+      assert.ok(input.length > prefix.length);
+      assert.equal(JSON.stringify(input.slice(0, prefix.length)), JSON.stringify(prefix), "exact serialized input prefix");
+      return input.slice(prefix.length);
+    });
+    const batch = (items: Record<string, unknown>[], name: string) => {
+      const batches = items.filter(item => item.type === "additional_tools");
+      assert.equal(batches.length, 1);
+      assert.equal(batches[0]!.role, "developer");
+      const tools = batches[0]!.tools as Record<string, unknown>[];
+      assert.deepEqual(tools.map(tool => [tool.type, tool.name, tool.strict]), [["function", name, null]]);
+      return { index: items.indexOf(batches[0]!), parameters: tools[0]!.parameters };
+    };
+    assert.ok(batch(initial, "tool_search").index < initial.findIndex(item => item.role === "user"));
+    const echo = batch(afterSearch, "echo");
+    assert.deepEqual(echo.parameters, JSON.parse(JSON.stringify(TOOL_PARAMETERS)), "optional fields preserved");
+    const result = afterSearch.findIndex(item => item.type === "function_call_output" && item.call_id === "call_tool_search_1");
+    assert.ok(result >= 0 && echo.index > result, "new declaration follows tool_search result");
+    assert.ok(afterSearch.some(item => item.role === "developer" && typeof item.content === "string"), "mid-conversation developer text");
+    assert.ok(!afterEcho.some(item => item.type === "additional_tools"), "no duplicate declaration");
+    assert.ok(afterEcho.some(item => item.type === "function_call_output" && item.call_id === "call_echo_1" && item.output === '{"text":"found"}'));
+  });
+}
 
 for (const [label, malformed] of [
   ["truncated object", '{"text":"must not execute"'],

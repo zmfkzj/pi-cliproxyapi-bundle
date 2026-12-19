@@ -9,13 +9,18 @@
     },
     "src/registration.ts": {
       "upstreamSha256": "48745571bbf4117c64796c6b03d518d2b0d9a3d33f3c0318ee23fa02a9e486c8",
-      "writtenFor": "0.16.26",
-      "change": "normalizeProviderModels (initial registration and both refresh paths) gives the measured Gemini 4 Neon models (gemini-4-neon-high, gemini-4-neon-xhigh, also routing-prefixed) a promptCache lifetime of 2400 s per tier, so Pi's CacheWarmer can refresh their cache; a model's own promptCache and models.json overrides win."
+      "writtenFor": "0.16.46",
+      "change": "normalizeProviderModels (initial registration and both refresh paths) gives the measured Gemini 4 Neon models a 2400 s promptCache per tier and enables mid-conversation messages and additional_tools for the three verified OpenAI Responses IDs, subject to model overrides."
     },
     "src/catalog.ts": {
       "upstreamSha256": "e1f41264d83cdb5a8615e52b1b0169110fb8d00048efc92ac764b760abee186a",
       "writtenFor": "0.16.40",
       "change": "Models the persistent models.dev snapshot leaves unmatched are built from the package's bundled catalog (same rules, aliases, overrides and fallback provider), so an old snapshot no longer hides models a newer provider release describes; models the snapshot matches build exactly as upstream. The last snapshot's unmatched and bundled-described model IDs are published for the bundle's fallback-limits warning and doctor item."
+    },
+    "src/codex-compat.ts": {
+      "upstreamSha256": "c3ba1fa49fc798eca6ddbb3d47c6866b7caefd7de5cd8c00309fbcf8c1ca3da6",
+      "writtenFor": "0.16.46",
+      "change": "Also send strict: null on function declarations in developer additional_tools items for the verified Responses models."
     }
   }
 }

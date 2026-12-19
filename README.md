@@ -10,8 +10,8 @@ pi install git:github.com/zmfkzj/pi-cliproxyapi-bundle   # on its own; the umbre
 
 ## Version and compatibility
 
-- This package depends on `pi-cliproxyapi-provider` `^0.16.40`; its `package-lock.json` pins 0.16.40 (npm integrity recorded), so an install (on its own, or by the umbrella's bootstrap, which runs `npm install` in each submodule) is reproducible.
-- Upstream declares optional peers `@earendil-works/pi-ai`, `pi-coding-agent` and `pi-tui` `>=0.87.0` (host-provided, never installed as copies) and has no runtime dependencies. Loading, model discovery and offline SSE streaming are verified with coding-agent **1.10.0**, pi-ai **1.10.0**, and provider **0.16.40** (the locked version) with the source overlay.
+- This package depends on `pi-cliproxyapi-provider` `^0.16.46`; its `package-lock.json` pins 0.16.46 (npm integrity recorded), so an install (on its own, or by the umbrella's bootstrap, which runs `npm install` in each submodule) is reproducible.
+- Upstream declares optional peers `@earendil-works/pi-ai`, `pi-coding-agent` and `pi-tui` `>=0.87.0` (host-provided, never installed as copies) and has no runtime dependencies. Loading, model discovery and offline SSE streaming are verified with coding-agent **1.10.0**, pi-ai **1.10.0**, and provider **0.16.46** (the locked version) with the source overlay.
 - Upstream patches no Pi internals and keeps no shared patched-module cache, so this bundle no longer has the former provider's Codex module-cache protection (`src/codex-cache.ts` was removed with it).
 
 ## Migrating from the former provider
@@ -37,13 +37,33 @@ The provider loads from a generated copy of the installed package (`.provider-ov
 
 The current overlay fixes metadata for **routing-prefixed model IDs** (CLIProxyAPI credential prefixes such as `bts/claude-opus-5-5`). Upstream 0.16.13 matched the full ID only, so such a model got default metadata: `reasoning: false`, no thinking levels, a 128k window and zero cost, and Pi clamped its thinking to `off`. Now, only when the full ID matches nothing, the prefix is dropped one segment at a time and the remainder is resolved by the same upstream rules (aliases, exact keys, owner, unique suffix and fallback provider, never an ambiguous guess). `bts/claude-opus-5-5` therefore registers with the Anthropic `claude-opus-5-5` reasoning, thinking levels, limits and cost. The model keeps its full ID in the model list, `modelOverrides` keys and the requests to the proxy, so routing is unchanged; an alias of the full ID still wins.
 
-The overlay also declares a **prompt-cache lifetime for the measured Gemini 4 Neon models** (`gemini-4-neon-high`, `gemini-4-neon-xhigh`, also routing-prefixed): `promptCache: { short: 2400, long: 2400 }`, from local session measurements, so that Pi's CacheWarmer can refresh their prompt cache. It is an empirical scheduling estimate, not a provider guarantee; see [overlay/README.md](overlay/README.md). Every other model registers as upstream registers it, and `models.json` `modelOverrides` still win.
+The overlay also declares a **prompt-cache lifetime for the measured Gemini 4 Neon models** (`gemini-4-neon-high`, `gemini-4-neon-xhigh`, also routing-prefixed): `promptCache: { short: 2400, long: 2400 }`, from local session measurements, so that Pi's CacheWarmer can refresh their prompt cache. It is an empirical scheduling estimate, not a provider guarantee; see [overlay/README.md](overlay/README.md). No other model gets a lifetime, and `models.json` `modelOverrides` still win.
 
 The overlay also keeps an **old models.dev snapshot from hiding newer bundled metadata**. The provider's persistent snapshot is renewed only by `/cliproxyapi refresh`, while the package's bundled catalog is renewed with every release. Upstream used the snapshot whenever it existed, so a model released after the snapshot was registered with fallback limits (for a GPT-6 model a 272,000-token window, 16,384 output tokens and price 0) although the installed package described it. Now models the snapshot leaves unmatched are built from the bundled catalog; models the snapshot matches are unchanged. When the active model has no metadata in either source and still runs on the fallback limits (its limits were not set with `modelOverrides`), the bundle warns once in that session, and `/cliproxyapi-bundle doctor` reports the state as `model metadata`.
 
 A separate install of the provider (see [No double loading](#no-double-loading)) loads instead of the bundle and does not include the overlay.
 
 The change takes effect when Pi loads the bundle again (`/reload` or a restart after the update). Models already registered in a running session keep their old metadata until then.
+
+### Tool search on verified Responses models
+
+Only `gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6.2-astra` on `openai-responses` default to **message-anchored tool declarations**. Pi sends the initial tools in a developer `additional_tools` item and appends additions from `tool_search` after its result instead of rebuilding the request prefix. Function tools still use `strict: null` on agent turns. This preserves the prefix for cache reuse, not a guarantee of a cache hit. Routing-prefixed IDs and other APIs are excluded; reasoning effort is unchanged.
+
+If your proxy rejects this format, opt out per model in Pi's `~/.pi/agent/models.json` and `/reload`. Merge the following under your configured provider ID (`cpa` by default) and repeat the model entry for any other affected ID:
+
+```json
+{
+  "providers": {
+    "cpa": {
+      "modelOverrides": {
+        "gpt-6.3-astra": {
+          "compat": { "supportsMidConvoSystemMessages": false, "supportsAdditionalTools": false }
+        }
+      }
+    }
+  }
+}
+```
 
 ## Automatic provider updates
 
@@ -108,6 +128,8 @@ npm test
 
 `test/pi-stream.test.ts` exercises the **actual installed provider**, loaded through this bundle, with a scripted loopback HTTP/SSE server and the real Pi SDK. For a Codex GPT model (Pi's `openai-responses` driver) it verifies fragmented tool arguments (including escaped strings and split UTF-8), exactly-once tool execution and tool-result replay, malformed tool JSON with zero executions, pending-read cancellation, SDK abort, and a failed response, each with one final settlement; assertions cover the `<baseUrl>/responses` endpoint, Bearer authentication without a ChatGPT account header, the provider's `strict: null` function tools on agent turns (its `before_provider_request` adapter; a direct `streamSimple` call does not run extension hooks), and usage. For a Claude model it verifies `/v1/messages` on the proxy origin, Bearer authentication and streamed text. For the routing-prefixed `bts/claude-opus-5-5` it verifies that the overlay's metadata keeps the `high` thinking level (adaptive thinking with `effort: high` on the wire) and that the request names the full routed ID.
 
-`test/overlay.test.ts` checks the [source overlay](#source-overlay) against an unmodified copy of the installed provider: the reported failure, alias, exact-key and override precedence, nested and provider-qualified prefixes, ambiguous, unknown and fallback cases, unchanged results for every ID upstream already matches in its bundled catalog, the upstream-file guard, reuse of the generated copy, a typecheck of the overlaid files, the Gemini prompt-cache lifetimes (measured IDs and routed variants only; every other model normalizes exactly as upstream), and the bundled-catalog fill (the reported stale-snapshot failure, unchanged results for models the snapshot matches, and a missing snapshot, disabled metadata and an unreadable bundled catalog). `test/metadata.test.ts` checks the active-model warning and the doctor item. `test/pi-load.test.ts` checks the lifetimes on the models Pi registers after discovery and after an offline refresh.
+For each of the three verified Responses IDs, the SSE fixture also runs Pi's real `tool_search` extension, calls a newly loaded tool and replays its result. It checks the exact serialized input prefix across all three requests and `strict: null` in both developer tool batches. `test/pi-load.test.ts` checks the compatibility defaults and `models.json` opt-out after discovery and offline refresh.
+
+`test/overlay.test.ts` checks the [source overlay](#source-overlay) against an unmodified copy of the installed provider: the reported failure, alias, exact-key and override precedence, nested and provider-qualified prefixes, ambiguous, unknown and fallback cases, unchanged results for every ID upstream already matches in its bundled catalog, the upstream-file guard, reuse of the generated copy, a typecheck of the overlaid files, the Gemini prompt-cache lifetimes (measured IDs and routed variants only), Responses compatibility and tool rewriting (verified IDs only), and the bundled-catalog fill (the reported stale-snapshot failure, unchanged results for models the snapshot matches, and a missing snapshot, disabled metadata and an unreadable bundled catalog). `test/metadata.test.ts` checks the active-model warning and the doctor item. `test/pi-load.test.ts` checks the lifetimes on the models Pi registers after discovery and after an offline refresh.
 
 Both Pi integration suites isolate configuration in temporary directories (HOME included: the provider keeps its config and snapshots under the home directory) and reject non-loopback fetches; allowed fetches use real HTTP, not a substituted provider stream or mocked fetch response. Run just these checks with `node --test test/pi-load.test.ts test/pi-stream.test.ts`. This is deterministic **mock-server protocol validation**, not a paid/live CLIProxyAPI or model test. Live authentication, real CLIProxyAPI responses and upstream timing, models.dev refresh, image input, and the interactive `/cliproxyapi config|models` panels remain unverified. The former suite's Codex-specific checks (its own Codex SSE parser and retry loop, WebSocket transport, and the patched-module cache under concurrent Pi processes) no longer apply and were removed with that code.

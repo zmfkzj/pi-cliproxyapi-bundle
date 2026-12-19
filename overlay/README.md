@@ -29,7 +29,7 @@ The model keeps its full ID in three places:
 
 An alias of the full ID still wins over everything. An alias of the bare name (for example `claude-opus-4-6-thinking`) also applies to its prefixed IDs when the full ID matches nothing.
 
-## Current fix: measured prompt-cache lifetimes (`src/registration.ts`, written for 0.16.26)
+## Current fix: measured prompt-cache lifetimes (`src/registration.ts`, introduced for 0.16.26)
 
 Pi's built-in CacheWarmer refreshes a session's prompt cache only for models that declare a `promptCache` lifetime (seconds per retention tier; Pi refreshes at 90% of it). CLIProxyAPI's models carry none, so Pi never warms them. Gemini 4 Neon on CLIProxyAPI caches implicitly, without a documented lifetime. Local Pi sessions measured on 2026-11-28 showed this (pairs of consecutive requests of the same model; cache read of the second request against the first one's prompt):
 
@@ -41,9 +41,17 @@ The overlay's `normalizeProviderModels` (the shared path of the initial registra
 - 2400 s (40 minutes) is an empirical scheduling estimate, not a provider guarantee. It is not established that Pi's one-token replay renews Gemini's implicit cache.
 - These models are registered at price 0, so Pi's economics stop each refresh, unless an extension overrides the decision (orche's `mainCache.warming` does this while an orche background job runs).
 - A model that already carries a `promptCache` keeps it. `models.json` `modelOverrides["gemini-4-neon-xhigh"].promptCache` still overrides it per model.
-- Every other model, Claude and GPT included, is normalized exactly as upstream does.
+- No other model gets a prompt-cache lifetime from this overlay.
 
 The measurement script is `orche/scripts/cache-gaps.py` in oh-my-pi-extensions. Re-run it before changing the value or adding models to `MEASURED_PROMPT_CACHE`.
+
+## Current fix: message-anchored tool additions (`src/registration.ts`, `src/codex-compat.ts`, verified against 0.16.46)
+
+A CLIProxyAPI `/responses` probe for `gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6.2-astra` returned HTTP 200 and completed with a call to a function declared only in a second developer `additional_tools` item after user and assistant messages. The probe included mid-conversation developer text and `strict: null` functions. This verifies the wire format on that deployment, not cache hits or support by other routes.
+
+`normalizeProviderModels` defaults `supportsMidConvoSystemMessages` and `supportsAdditionalTools` to true only for those exact IDs on `openai-responses`, at registration and on both refresh paths. A routing prefix can select a different backend, so metadata matching does not grant this capability. Existing model flags and Pi's `models.json` `modelOverrides` take precedence; see the [opt-out example](../README.md#tool-search-on-verified-responses-models). No `supportsMidConvoEffort` or synthetic tool search is enabled.
+
+Pi 1.10 puts even the first declarations in `input`, without a top-level `tools` field. The upstream `before_provider_request` adapter only rewrites top-level function tools. The overlay also sets `strict: null` for functions in each developer `additional_tools` item on these models, without changing schemas or unrelated input. Pi itself appends the newly discovered tools and developer text, preserving the prior input prefix. Direct `streamSimple` calls do not run this extension hook.
 
 ## Current fix: bundled catalog for models the snapshot does not know (`src/catalog.ts`, written for 0.16.40)
 
@@ -69,6 +77,6 @@ The overlay also publishes what the last snapshot says under `Symbol.for("pi-cli
 The automatic provider update (`.github/workflows/update-provider.yml`) runs the bundle's tests. `test/overlay.test.ts` fails when the newly installed provider changed a file the overlay replaces. In that case the update is not committed. To move to such a version:
 
 1. Run `npm install pi-cliproxyapi-provider@<version>`, then compare the new upstream file with the overlay copy.
-2. If upstream now resolves routing-prefixed IDs itself (`src/matching.ts`), declares Gemini prompt-cache lifetimes (`src/registration.ts`), or prefers newer bundled metadata over an old snapshot (`src/catalog.ts`), remove that file from `manifest.json` and from `pi-cliproxyapi-provider/`. If no file remains, remove the overlay. Without the `src/catalog.ts` overlay nothing publishes the metadata state, so `src/metadata.ts` reports nothing.
+2. Remove a file from `manifest.json` and `pi-cliproxyapi-provider/` once upstream covers all its fixes: routing-prefixed metadata (`src/matching.ts`), Gemini lifetimes and verified Responses compatibility (`src/registration.ts`), nested `strict: null` (`src/codex-compat.ts`), or bundled metadata fallback (`src/catalog.ts`). If only one of the two Responses files is still needed, check the shared `supportsAnchoredTools` import. If no file remains, remove the overlay. Without the `src/catalog.ts` overlay nothing publishes the metadata state, so `src/metadata.ts` reports nothing.
 3. Otherwise, copy the new upstream file and re-apply the marked overlay change. Record the new file's sha256 as `upstreamSha256`, and the version as `writtenFor` (top-level, or on the file's entry when it differs).
 4. Run `npm run typecheck` and `npm test`.
