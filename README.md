@@ -65,6 +65,10 @@ If your proxy rejects this format, opt out per model in Pi's `~/.pi/agent/models
 }
 ```
 
+## Gemini tool schemas
+
+CLIProxyAPI sends Chat Completions tools to Gemini as `functionDeclarations[].parameters`, which rejects unknown schema fields. Some MCP servers publish such fields (the ElevenLabs MCP server marks parameters with `"embed": true`), so once `tool_search` loaded those tools every Gemini request failed with `400 Invalid JSON payload received. Unknown name "embed"`. Before each Chat Completions request for a `gemini-*` model (also routing-prefixed), the bundle drops keys that are neither JSON Schema nor Gemini Schema keywords from the tool parameters (`src/gemini-schema.ts`). Literal values and property names are unchanged; other models' requests are not touched.
+
 ## Automatic provider updates
 
 `.github/workflows/update-provider.yml` runs every 6 hours (and on manual dispatch) in this repository:

@@ -18,6 +18,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getAgentDir, ProjectTrustStore, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerCliproxyapiCommand, type BundleState, type CliproxyapiDoctorOptions } from "./doctor.ts";
+import { registerGeminiSchemaSanitizer } from "./gemini-schema.ts";
 import { registerMetadataNotice } from "./metadata.ts";
 import { prepareProviderOverlay } from "./overlay.ts";
 
@@ -143,6 +144,8 @@ export function createCliproxyapiBundle(options: CliproxyapiBundleOptions = {}) 
       state.loaded = true;
       // Warn when the active model is registered with fallback limits (no models.dev metadata); src/metadata.ts.
       registerMetadataNotice(pi);
+      // Gemini rejects non-standard tool schema keys such as MCP's `"embed": true`; src/gemini-schema.ts.
+      registerGeminiSchemaSanitizer(pi);
     } catch (error) {
       state.loadError = error instanceof Error ? error.message : String(error);
       throw error;

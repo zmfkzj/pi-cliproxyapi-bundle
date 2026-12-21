@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Gemini models no longer fail with `400 Unknown name "embed"` after `tool_search` loads MCP tools whose schemas carry non-standard keys (ElevenLabs). Such keys are dropped from tool parameters of Gemini Chat Completions requests (`src/gemini-schema.ts`).
+
 - An old models.dev snapshot no longer hides models the installed provider describes. Models the snapshot leaves unmatched are built from the package's bundled catalog (source overlay of `src/catalog.ts`); before, such a model was registered with fallback limits and price 0 until a manual `/cliproxyapi refresh metadata`.
 
 ### Added

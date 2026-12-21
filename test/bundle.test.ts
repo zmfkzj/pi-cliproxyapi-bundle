@@ -86,7 +86,8 @@ test("the bundle runs the upstream entry, or nothing; /cliproxyapi-bundle is reg
   assert.deepEqual(calls, ["index"]);
   assert.deepEqual(bundled.commands, ["cliproxyapi-bundle"]);
   assert.deepEqual(bundled.channels, ["oh-my-pi-extensions:dependencies"]);
-  assert.deepEqual(bundled.handlers, ["session_start", "model_select"], "the fallback-limits warning watches the active model");
+  assert.deepEqual(bundled.handlers, ["session_start", "model_select", "before_provider_request"],
+    "the fallback-limits warning watches the active model; Gemini tool schemas are sanitized");
   s.settings(s.global, [`npm:${PACKAGE_NAME}`]);
   const separate = fakePi();
   await createCliproxyapiBundle(base)(separate.pi);
