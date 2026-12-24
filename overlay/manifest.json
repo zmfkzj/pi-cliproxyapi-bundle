@@ -10,7 +10,7 @@
     "src/registration.ts": {
       "upstreamSha256": "48745571bbf4117c64796c6b03d518d2b0d9a3d33f3c0318ee23fa02a9e486c8",
       "writtenFor": "0.16.46",
-      "change": "normalizeProviderModels (initial registration and both refresh paths) gives the measured Gemini 4 Neon models a 2400 s promptCache per tier and enables mid-conversation messages and additional_tools for the three verified OpenAI Responses IDs, subject to model overrides."
+      "change": "normalizeProviderModels (initial registration and both refresh paths) gives the measured Gemini 4 Neon models a 2400 s promptCache per tier and enables mid-conversation messages and additional_tools for the three verified OpenAI Responses IDs and per-message effort (supportsMidConvoEffort) for the verified Claude IDs, subject to model overrides."
     },
     "src/catalog.ts": {
       "upstreamSha256": "e1f41264d83cdb5a8615e52b1b0169110fb8d00048efc92ac764b760abee186a",

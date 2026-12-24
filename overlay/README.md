@@ -49,9 +49,26 @@ The measurement script is `orche/scripts/cache-gaps.py` in oh-my-pi-extensions. 
 
 A CLIProxyAPI `/responses` probe for `gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6.2-astra` returned HTTP 200 and completed with a call to a function declared only in a second developer `additional_tools` item after user and assistant messages. The probe included mid-conversation developer text and `strict: null` functions. This verifies the wire format on that deployment, not cache hits or support by other routes.
 
-`normalizeProviderModels` defaults `supportsMidConvoSystemMessages` and `supportsAdditionalTools` to true only for those exact IDs on `openai-responses`, at registration and on both refresh paths. A routing prefix can select a different backend, so metadata matching does not grant this capability. Existing model flags and Pi's `models.json` `modelOverrides` take precedence; see the [opt-out example](../README.md#tool-search-on-verified-responses-models). No `supportsMidConvoEffort` or synthetic tool search is enabled.
+`normalizeProviderModels` defaults `supportsMidConvoSystemMessages` and `supportsAdditionalTools` to true only for those exact IDs on `openai-responses`, at registration and on both refresh paths. A routing prefix can select a different backend, so metadata matching does not grant this capability. Existing model flags and Pi's `models.json` `modelOverrides` take precedence; see the [opt-out example](../README.md#tool-search-on-verified-responses-models). No `supportsMidConvoEffort` (for these Responses models) or synthetic tool search is enabled.
 
 Pi 1.10 puts even the first declarations in `input`, without a top-level `tools` field. The upstream `before_provider_request` adapter only rewrites top-level function tools. The overlay also sets `strict: null` for functions in each developer `additional_tools` item on these models, without changing schemas or unrelated input. Pi itself appends the newly discovered tools and developer text, preserving the prior input prefix. Direct `streamSimple` calls do not run this extension hook.
+
+## Current fix: per-message effort for verified Claude models (`src/registration.ts`, verified on CLIProxyAPI 8.1.35)
+
+Upstream leaves `supportsMidConvoEffort` off for Claude because CLIProxyAPI used to reject per-message `output_config` with `Extra inputs are not permitted`. Pi then sends the effort in the top-level `output_config`, which is part of the cached prompt, so every effort change rebuilt the whole prompt cache.
+
+Probes on 2026-12-25 through CLIProxyAPI 8.1.35 (an 11,000-token prompt, effort low → high, Pi's own Anthropic driver):
+
+| Request after the change | Cache read | Cache write |
+|---|---:|---:|
+| `claude-opus-5-6`, top-level effort | 0 | 11,078 |
+| `claude-opus-5-6`, per-message effort | 11,060 | 20 |
+| `claude-opus-5-6` in a tool loop, top-level effort | 526 | 11,527 |
+| `claude-opus-5-6` in a tool loop, per-message effort | 11,981 | 69 |
+
+An invalid effort value in a marker is rejected with a 400, so markers are not silently dropped. `claude-opus-5-5`, `claude-opus-5`, `claude-sonnet-5-6`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2` and `claude-fable-5-1`, and all eight under the `bts/` prefix, also kept the cache with per-message effort (without a tool loop).
+
+`normalizeProviderModels` sets the flag for exactly these IDs on `anthropic-messages`. Other prefixes, fixed-effort aliases (`claude-opus-5-5-high`) and other Claude models register as upstream. Explicit model compat and `models.json` `modelOverrides` win; see the [opt-out example](../README.md#effort-changes-on-verified-claude-models). Probe a model the same way before adding it to `MID_CONVO_EFFORT_MODELS`.
 
 ## Current fix: bundled catalog for models the snapshot does not know (`src/catalog.ts`, written for 0.16.40)
 

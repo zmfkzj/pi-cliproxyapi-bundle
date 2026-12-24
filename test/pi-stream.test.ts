@@ -432,9 +432,27 @@ test("a routing-prefixed Claude id keeps high thinking and reaches the proxy und
   assert.equal(request!.url?.split("?")[0], MESSAGES_PATH);
   assert.equal(request!.body.model, ROUTED_CLAUDE, "the proxy routes by the full id");
   assert.equal((request!.body.thinking as { type?: string } | undefined)?.type, "adaptive");
-  assert.deepEqual(request!.body.output_config, { effort: "high" });
+  assert.deepEqual(request!.body.output_config, { effort: "low" }, "fixed; the level is in the last message");
+  assert.deepEqual((request!.body.messages as unknown[]).at(-1), { role: "system", content: [], output_config: { effort: "high" } });
   assert.deepEqual(assistantEnds(h).map(message => message.stopReason), ["stop"]);
   assertSettled(h);
+});
+
+test("changing a verified Claude model's effort keeps the earlier request as a prefix", { timeout: 30_000 }, async t => {
+  const h = await start(t, async (_request, response) => { await sendSSE(response, anthropicFrames()); }, ROUTED_CLAUDE);
+  h.session.setThinkingLevel("low");
+  await h.session.prompt("First.");
+  h.session.setThinkingLevel("high");
+  await h.session.prompt("Second.");
+  assert.equal(h.requests.length, 2);
+  // Cache breakpoints move to the newest message; they are not prompt content.
+  const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (key, item) => key === "cache_control" ? undefined : item));
+  const [first, second] = h.requests.map(request => plain(request.body));
+  for (const field of ["system", "tools", "thinking", "output_config"]) assert.deepEqual(second[field], first[field], field);
+  assert.deepEqual(second.messages.slice(0, first.messages.length), first.messages);
+  assert.deepEqual(second.messages.filter((m: { output_config?: unknown }) => m.output_config).map((m: { output_config: { effort: string } }) => m.output_config.effort), ["low", "high"]);
+  for (const request of h.requests) assert.match(String(request.headers["anthropic-beta"]), /mid-conversation-output-config/);
+  assert.deepEqual(assistantEnds(h).map(message => message.stopReason), ["stop", "stop"]);
 });
 
 test("Claude over Anthropic Messages: /v1/messages on the proxy origin, Bearer key, streamed text", { timeout: 30_000 }, async t => {

@@ -192,10 +192,11 @@ test("registration: the measured Gemini 4 Neon models (also routing-prefixed) ge
     const { promptCache: _cache, ...rest } = after[index]!;
     assert.deepEqual(rest, before[index], `${id}: nothing else changes`);
   }
-  assert.deepEqual(after.slice(measured.length), before.slice(measured.length), "Claude, GPT and unmeasured Gemini models normalize exactly as upstream");
+  const claudeEffort = (entry: (typeof before)[number]) => entry.api === "anthropic-messages" ? { ...entry, compat: { ...entry.compat, supportsMidConvoEffort: true } } : entry;
+  assert.deepEqual(after.slice(measured.length), before.slice(measured.length).map(claudeEffort), "GPT and unmeasured Gemini models normalize exactly as upstream, Claude except for its effort flag");
   for (const normalized of after.slice(measured.length)) assert.equal("promptCache" in normalized, false, normalized.id);
   const claude = after.find(entry => entry.id === "bts/claude-opus-5-5")!;
-  assert.deepEqual(claude.compat, { supportsStrictMode: false, forceAdaptiveThinking: true });
+  assert.deepEqual(claude.compat, { supportsMidConvoEffort: true, supportsStrictMode: false, forceAdaptiveThinking: true });
   assert.equal(claude.baseUrl, "http://127.0.0.1:8317");
   // A lifetime the model already carries wins; the shared table is not mutated through a result.
   const own = patched.normalize([model("gemini-4-neon-xhigh", "openai-completions", { promptCache: { short: 600 } })])[0]!;
@@ -219,6 +220,20 @@ test("registration: only exact verified Responses IDs get anchored tools; explic
     const model = { ...verified[0]!, compat };
     assert.deepEqual(patched.normalize([model])[0]?.compat, { ...defaults, ...compat, supportsStrictMode: false });
   }
+});
+
+test("registration: only exact verified Claude IDs on Anthropic Messages get per-message effort; explicit compat wins", () => {
+  const base = { ...one(patched.build, "claude-opus-5-5", "anthropic").model, api: "anthropic-messages" };
+  const names = ["opus-5-6", "opus-5-5", "opus-5", "sonnet-5-6", "sonnet-5-5", "haiku-5-5", "fable-5-2", "fable-5-1"].map(name => `claude-${name}`);
+  const verified = [...names, ...names.map(id => `bts/${id}`)].map(id => ({ ...base, id }));
+  assert.deepEqual(patched.normalize(verified), baseline.normalize(verified).map(model => ({ ...model, compat: { ...model.compat, supportsMidConvoEffort: true } })));
+  const nonTargets = [
+    ...["team/claude-opus-5-6", "claude-opus-5-5-high", "claude-opus-4-8", "claude-sonnet-5", "claude-fable-5", "CLAUDE-OPUS-5-6"].map(id => ({ ...base, id })),
+    ...[undefined, "openai-completions", "openai-responses"].map(api => ({ ...base, id: "claude-opus-5-6", api })),
+  ];
+  assert.deepEqual(patched.normalize(nonTargets), baseline.normalize(nonTargets));
+  const optedOut = { ...base, id: "claude-opus-5-6", compat: { supportsMidConvoEffort: false } };
+  assert.equal(patched.normalize([optedOut])[0]?.compat?.supportsMidConvoEffort, false);
 });
 
 test("Codex adapter: only function tools in verified developer batches change, without mutating the payload", () => {

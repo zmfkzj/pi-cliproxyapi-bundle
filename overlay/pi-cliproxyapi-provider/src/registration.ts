@@ -1,6 +1,6 @@
 // pi-cliproxyapi-bundle overlay of pi-cliproxyapi-provider src/registration.ts (MIT, Copyright (c) 2026 Richard Hao,
-// github.com/0xRichardH/pi-cliproxyapi-provider). Changes: measured prompt-cache lifetimes and verified Responses
-// tool compatibility in normalizeProviderModels; see overlay/README.md for provenance, guard and update procedure.
+// github.com/0xRichardH/pi-cliproxyapi-provider). Changes: measured prompt-cache lifetimes, verified Responses tool
+// compatibility and verified Claude per-message effort in normalizeProviderModels; see overlay/README.md for provenance, guard and update procedure.
 import type { ModelPromptCache, RefreshModelsContext } from "@earendil-works/pi-ai";
 import type { ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import type { CpaProviderConfig } from "./types.ts";
@@ -66,6 +66,17 @@ export function supportsAnchoredTools(model: Pick<ProviderModelConfigLike, "id" 
   return model.api === "openai-responses" && ANCHORED_TOOL_MODELS.has(model.id);
 }
 
+// pi-cliproxyapi-bundle overlay: verified on CLIProxyAPI 8.1.35 /v1/messages (2026-12-25): effort-only system messages
+// are accepted and an effort change keeps the prompt cache. Full IDs only, for the same reason as above.
+const MID_CONVO_EFFORT_MODELS = new Set([
+  "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5",
+  "claude-haiku-5-5", "claude-fable-5-2", "claude-fable-5-1",
+].flatMap((id) => [id, `bts/${id}`]));
+
+export function supportsMidConvoEffort(model: Pick<ProviderModelConfigLike, "id" | "api">): boolean {
+  return model.api === "anthropic-messages" && MID_CONVO_EFFORT_MODELS.has(model.id);
+}
+
 export function normalizeProviderModels(
   models: ProviderModelConfigLike[],
   providerBaseUrl?: string,
@@ -83,17 +94,18 @@ export function normalizeProviderModels(
       ...(supportsAnchoredTools(model)
         ? { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true }
         : {}),
+      ...(supportsMidConvoEffort(model) ? { supportsMidConvoEffort: true } : {}),
       ...model.compat,
       supportsStrictMode: false,
       // Anthropic Messages models use the same adaptive thinking path pi uses
-      // for anthropic/* models, so effort rides on a top-level `output_config`.
+      // for anthropic/* models.
       //
-      // `supportsMidConvoEffort` is deliberately NOT set. It makes pi attach a
-      // per-message `output_config` to synthesized system messages behind the
-      // mid-conversation-output-config beta; CLIProxyAPI does not honor that
-      // beta and rejects the request with
-      // `messages.N.output_config: Extra inputs are not permitted`. Top-level
-      // `output_config` is accepted, so adaptive thinking still works.
+      // pi-cliproxyapi-bundle overlay: upstream never sets
+      // `supportsMidConvoEffort`, because older CLIProxyAPI versions reject
+      // per-message `output_config` (`Extra inputs are not permitted`). The
+      // verified models above get it. For every other Claude model effort rides
+      // on the top-level `output_config`, which is part of the cached prompt,
+      // so changing it there rebuilds the whole prompt cache.
       ...(model.api === "anthropic-messages"
         ? { forceAdaptiveThinking: true }
         : {}),

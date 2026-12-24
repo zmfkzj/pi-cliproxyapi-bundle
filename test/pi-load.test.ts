@@ -164,7 +164,7 @@ test("through the source overlay, the measured Gemini 4 Neon models carry a 2400
   assert.deepEqual(model("bts/gemini-4-neon-high").promptCache, { short: 2400, long: 2400 }, "a routing-prefixed id too");
   assert.equal(model("gemini-4-neon-xhigh").api, "openai-completions");
   for (const id of ["gemini-3-flash", "claude-opus-5-5", "bts/claude-opus-5-5", "gpt-6-astra", "fake-model"]) assert.equal(model(id).promptCache, undefined, id);
-  assert.deepEqual(model("claude-opus-5-5").compat, { supportsStrictMode: false, forceAdaptiveThinking: true }, "Claude registration unchanged");
+  assert.deepEqual(model("claude-opus-5-5").compat, { supportsMidConvoEffort: true, supportsStrictMode: false, forceAdaptiveThinking: true }, "verified Claude: per-message effort");
   assert.equal(model("claude-opus-5-5").baseUrl, `http://127.0.0.1:${h.port}`);
   // A second, offline refresh (Pi's refresh of every provider when one registers) keeps it.
   await h.session.modelRuntime.refresh({ providers: ["cpa"], allowNetwork: false });

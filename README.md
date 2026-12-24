@@ -65,6 +65,14 @@ If your proxy rejects this format, opt out per model in Pi's `~/.pi/agent/models
 }
 ```
 
+### Effort changes on verified Claude models
+
+For the Claude 5 models verified on CLIProxyAPI 8.1.35 (listed in [overlay/README.md](overlay/README.md)), Pi sends the thinking level as an effort-only message instead of a top-level field, so changing it keeps the prompt cache. Older CLIProxyAPI versions reject this with `messages.N.output_config: Extra inputs are not permitted`. Update the proxy, or opt out per model in `~/.pi/agent/models.json` (under your configured provider ID) and `/reload`:
+
+```json
+{ "providers": { "cpa": { "modelOverrides": { "claude-opus-5-6": { "compat": { "supportsMidConvoEffort": false } } } } } }
+```
+
 ## Gemini tool schemas
 
 CLIProxyAPI sends Chat Completions tools to Gemini as `functionDeclarations[].parameters`, which rejects unknown schema fields. Some MCP servers publish such fields (the ElevenLabs MCP server marks parameters with `"embed": true`), so once `tool_search` loaded those tools every Gemini request failed with `400 Invalid JSON payload received. Unknown name "embed"`. Before each Chat Completions request for a `gemini-*` model (also routing-prefixed), the bundle drops keys that are neither JSON Schema nor Gemini Schema keywords from the tool parameters (`src/gemini-schema.ts`). Literal values and property names are unchanged; other models' requests are not touched.
