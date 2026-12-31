@@ -70,6 +70,10 @@ An invalid effort value in a marker is rejected with a 400, so markers are not s
 
 `normalizeProviderModels` sets the flag for exactly these IDs on `anthropic-messages`. Other prefixes, fixed-effort aliases (`claude-opus-5-5-high`) and other Claude models register as upstream. Explicit model compat and `models.json` `modelOverrides` win; see the [opt-out example](../README.md#effort-changes-on-verified-claude-models). Probe a model the same way before adding it to `MID_CONVO_EFFORT_MODELS`.
 
+## Current fix: full context across model families (`src/provider.ts`, written for 0.17.8)
+
+Upstream 0.17.8 prefers `/v1beta/models` even in `full` mode. For `gpt-6.3-astra` this replaced the models.dev window of 1,050,000 tokens with 272,000. With `gpt56ContextWindow: "full"`, `modelFromMetadata` now uses a positive integer `limit.context` from the matched models.dev entry for every family, whether from the snapshot or bundled catalog. Missing or invalid windows fall back to route limits and provider defaults. Explicit model overrides still apply last. `canonical`, output limits and modalities keep upstream behavior.
+
 ## Current fix: bundled catalog for models the snapshot does not know (`src/catalog.ts`, written for 0.16.40)
 
 The provider keeps a persistent models.dev snapshot (`~/.cache/pi-cliproxyapi-provider/models-dev-api.json`). Only a manual `/cliproxyapi refresh` writes it, and upstream uses it whenever it exists. The package's bundled catalog (`data/models-dev-fallback.json`) is renewed with every provider release. An old snapshot therefore hid newer bundled data: a model released after the snapshot matched nothing and was registered with the defaults, although the installed package described it.
@@ -78,8 +82,8 @@ Reported failure (2026-12-13): the snapshot was dated 2026-11-23 and had no `gpt
 
 The overlay's `setSnapshot` now does this for a snapshot-backed build:
 
-1. **The snapshot stays authoritative.** Every model the snapshot matches builds exactly as upstream builds it.
-2. **Only unmatched models use the bundled catalog.** They are built once more from it with the same matching rules, aliases, overrides and fallback provider (`fillUnmatchedFromBundled`). Both builds use the proxy's limits from `/v1beta/models` and capabilities from `/v1/models?client_version=pi` when available (provider 0.17.8). The bundled catalog is read on demand and not kept in memory.
+1. **The snapshot stays authoritative.** Every model the snapshot matches uses the snapshot's metadata.
+2. **Only unmatched models use the bundled catalog.** They are built once more from it with the same matching rules, aliases, overrides and fallback provider (`fillUnmatchedFromBundled`). Subject to the full-context rule above, both builds use the proxy's limits from `/v1beta/models` and capabilities from `/v1/models?client_version=pi` when available (provider 0.17.8). The bundled catalog is read on demand and not kept in memory.
 3. **No guessing.** A model the bundled catalog cannot match either keeps the upstream result, including any proxy-supplied limits.
 
 Nothing changes when the snapshot is missing (the bundled catalog is already the source), when models.dev metadata is disabled, or when the bundled catalog cannot be read. `/cliproxyapi refresh metadata` still renews the snapshot and is still the way to pick up changed limits or prices of models the snapshot already knows.
@@ -94,6 +98,6 @@ The overlay also publishes what the last snapshot says under `Symbol.for("pi-cli
 The automatic provider update (`.github/workflows/update-provider.yml`) runs the bundle's tests. `test/overlay.test.ts` fails when the newly installed provider changed a file the overlay replaces. In that case the update is not committed. To move to such a version:
 
 1. Run `npm install pi-cliproxyapi-provider@<version>`, then compare the new upstream file with the overlay copy.
-2. Remove a file from `manifest.json` and `pi-cliproxyapi-provider/` once upstream covers all its fixes: routing-prefixed metadata (`src/matching.ts`), Gemini lifetimes and verified Responses compatibility (`src/registration.ts`), nested `strict: null` (`src/codex-compat.ts`), or bundled metadata fallback (`src/catalog.ts`). If only one of the two Responses files is still needed, check the shared `supportsAnchoredTools` import. If no file remains, remove the overlay. Without the `src/catalog.ts` overlay nothing publishes the metadata state, so `src/metadata.ts` reports nothing.
+2. Remove a file from `manifest.json` and `pi-cliproxyapi-provider/` once upstream covers all its fixes: routing-prefixed metadata (`src/matching.ts`), Gemini lifetimes and verified Responses compatibility (`src/registration.ts`), nested `strict: null` (`src/codex-compat.ts`), bundled metadata fallback (`src/catalog.ts`), or full model context (`src/provider.ts`). If only one of the two Responses files is still needed, check the shared `supportsAnchoredTools` import. If no file remains, remove the overlay. Without the `src/catalog.ts` overlay nothing publishes the metadata state, so `src/metadata.ts` reports nothing.
 3. Otherwise, copy the new upstream file and re-apply the marked overlay change. Record the new file's sha256 as `upstreamSha256`, and the version as `writtenFor` (top-level, or on the file's entry when it differs).
 4. Run `npm run typecheck` and `npm test`.

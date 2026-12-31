@@ -26,19 +26,25 @@ const CATALOG = { object: "list", data: [
 ] };
 
 async function start(t: TestContext, options: { separateInstall?: boolean; loadSeparate?: boolean; bundled?: string; config?: Record<string, unknown>;
-  auth?: Record<string, unknown>; envKey?: false; modelsJson?: Record<string, unknown>;
+  auth?: Record<string, unknown>; envKey?: false; modelsJson?: Record<string, unknown>; fullContext?: boolean;
   /** A persistent models.dev snapshot (`~/.cache/pi-cliproxyapi-provider/models-dev-api.json`) present before the provider starts. */
   snapshot?: { fetchedAt: number; data: Record<string, unknown> } } = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi cliproxyapi it "));
   const agentDir = join(root, "agent");
   mkdirSync(agentDir, { recursive: true });
   if (options.separateInstall) writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [`npm:${PACKAGE_NAME}`] }));
+  if (options.fullContext) writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ [PACKAGE_NAME]: { gpt56ContextWindow: "full" } }));
   if (options.auth) writeFileSync(join(agentDir, "auth.json"), JSON.stringify(options.auth), { mode: 0o600 });
   if (options.modelsJson) writeFileSync(join(agentDir, "models.json"), JSON.stringify(options.modelsJson));
   const requests: DiscoveryRequest[] = [];
   const discovery = new Map<string, unknown>([
     ["/v1/models", CATALOG],
-    ["/v1beta/models", { models: [{ name: "models/gpt-6.3-astra", outputTokenLimit: 48_000 }] }],
+    ["/v1beta/models", { models: [
+      { name: "models/gpt-6.3-astra", inputTokenLimit: 272_000, outputTokenLimit: 48_000 },
+      { name: "models/claude-opus-5-5", inputTokenLimit: 200_000 },
+      { name: "models/bts/claude-opus-5-5", inputTokenLimit: 200_000 },
+      { name: "models/gemini-3-flash", inputTokenLimit: 256_000 },
+    ] }],
     ["/v1/models?client_version=pi", { models: [{ slug: "gpt-6.3-astra", supported_reasoning_levels: ["low", "high"] }] }],
   ]);
   const server: Server = createServer((request, response) => {
@@ -123,30 +129,34 @@ test("through the source overlay, a routing-prefixed Claude id registers the Ant
   assert.ok(routed.thinkingLevelMap?.high, "high effort is available");
   for (const key of ["input", "cost", "contextWindow", "maxTokens", "baseUrl", "compat"] as const) assert.deepEqual(routed[key], plain[key], key);
   const text = await doctor(h);
-  assert.match(text, /\[ok\] provider source overlay: pi-cliproxyapi-provider \d+\.\d+\.\d+ with src\/matching\.ts, src\/registration\.ts, src\/catalog\.ts, src\/codex-compat\.ts from overlay\//);
+  assert.match(text, /\[ok\] provider source overlay: pi-cliproxyapi-provider \d+\.\d+\.\d+ with src\/matching\.ts, src\/registration\.ts, src\/catalog\.ts, src\/codex-compat\.ts, src\/provider\.ts from overlay\//);
   assert.match(text, /\[ok\] model metadata: metadata from the installed catalog \(no models\.dev snapshot yet\); \d+ models? without metadata uses? fallback limits/);
 });
 
 test("through the source overlay, a model newer than the models.dev snapshot registers the installed catalog's metadata, and an unmatched active model is warned about", { timeout: 60_000 }, async (t) => {
-  // A snapshot that knows only one Claude model (with a recognizable window), as if fetched before the other models existed.
+  // A snapshot that predates the GPT models, with recognizable Claude and Gemini windows.
   const fetchedAt = Date.now() - 20 * 86_400_000;
-  const snapshot = { fetchedAt, data: { "anthropic/claude-opus-5-5": { id: "anthropic/claude-opus-5-5", sourceProvider: "anthropic", name: "Claude Opus 5.5", reasoning: true,
+  const snapshot = { fetchedAt, data: {
+    "google/gemini-3-flash": { id: "google/gemini-3-flash", sourceProvider: "google", limit: { context: 1_048_576 } },
+    "anthropic/claude-opus-5-5": { id: "anthropic/claude-opus-5-5", sourceProvider: "anthropic", name: "Claude Opus 5.5", reasoning: true,
     modalities: { input: ["text", "image"], output: ["text"] }, limit: { context: 123_456, output: 64_000 }, cost: { input: 4, output: 20 } } } };
   const warnings: string[] = [];
   const warn = t.mock.method(console, "warn", (message: unknown) => { warnings.push(String(message)); });
   t.after(() => warn.mock.restore());
-  const h = await start(t, { snapshot });
+  const h = await start(t, { snapshot, fullContext: true });
   assert.deepEqual(h.errors, []);
   await h.discover("cpa");
   const model = (id: string) => { const found = h.session.modelRuntime.getModel("cpa", id); assert.ok(found, `cpa/${id}`); return found; };
   assert.equal(model("claude-opus-5-5").contextWindow, 123_456, "the snapshot stays authoritative for the models it knows");
   assert.equal(model("bts/claude-opus-5-5").contextWindow, 123_456);
+  assert.equal(model("gemini-3-flash").contextWindow, 1_048_576);
   const astra = model("gpt-6-astra");
   assert.equal(astra.reasoning, true, "described by the installed catalog, not left on the defaults");
   assert.equal(astra.maxTokens, 128_000);
   assert.ok(astra.cost.input > 0, "priced");
   const limited = model("gpt-6.3-astra");
   assert.ok(limited.cost.input > 0, "the bundled catalog fills missing metadata");
+  assert.equal(limited.contextWindow, 1_050_000, "full uses the bundled models.dev context over the proxy's 272k");
   assert.equal(limited.maxTokens, 48_000, "the fill preserves the proxy's output limit");
   assert.equal(limited.thinkingLevelMap?.high, "high");
   assert.equal(limited.thinkingLevelMap?.medium, null, "the proxy did not advertise medium effort");

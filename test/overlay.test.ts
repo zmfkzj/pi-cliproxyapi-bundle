@@ -28,7 +28,7 @@ cpSync(providerDir, baselineDir, { recursive: true });
 type Model = { id: string; name: string; reasoning: boolean; api?: string; thinkingLevelMap?: Record<string, string | null>; input: string[]; cost: unknown; contextWindow: number; maxTokens: number };
 type Built = { models: Model[]; stats: { unmatchedModelIds: string[]; matchMethods: Record<string, number> } };
 type Build = (cpa: { id: string; owned_by?: string }[], catalog: Record<string, unknown>, aliases: Record<string, string>,
-  mode?: string, overrides?: Record<string, unknown>, fallback?: string | null) => Built;
+  mode?: string, overrides?: Record<string, unknown>, fallback?: string | null, limits?: Record<string, unknown>) => Built;
 type Match = (cpa: { id: string; owned_by?: string }, catalog: Record<string, unknown>, aliases: Record<string, string>, fallback?: string | null)
   => { metadataId: string; method: string } | undefined;
 
@@ -258,6 +258,27 @@ test("Codex adapter: only function tools in verified developer batches change, w
 // --- src/catalog.ts: bundled catalog for models the models.dev snapshot does not know ---
 const GPT = (id: string, context: number) => meta(`openai/${id}`, { reasoning: true, modalities: { input: ["text", "image"], output: ["text"] },
   limit: { context, output: 128_000 }, cost: { input: 8, output: 40, cache_read: 0.4, cache_write: 10 } });
+test("full uses models.dev context across providers even when the route advertises 272k", () => {
+  const id = "gpt-6.3-astra";
+  const models = [{ id, owned_by: "openai", context_window: 272_000 }, { id: "claude-opus-5-5", owned_by: "anthropic" }];
+  const limits = Object.fromEntries(models.map(model => [model.id, { contextWindow: 272_000, maxTokens: 32_768, input: ["text"] }]));
+  const catalog = { ...CATALOG, [`openai/${id}`]: GPT(id, 1_050_000) };
+  const build = (side: typeof patched, mode: string, metadata: Record<string, unknown> = catalog, overrides = {}) =>
+    side.build(models, metadata, {}, mode, overrides, "openrouter", limits).models;
+  const upstream = build(baseline, "full");
+  assert.equal(upstream[0]!.contextWindow, 272_000);
+  assert.deepEqual(build(patched, "full"), [{ ...upstream[0], contextWindow: 1_050_000 }, { ...upstream[1], contextWindow: 1_000_000 }],
+    "keep proxy output limits and input modalities");
+  assert.deepEqual(build(patched, "canonical"), build(baseline, "canonical"));
+  assert.equal(build(patched, "full", { [`openai/${id}`]: GPT(id, 800_000) })[0]!.contextWindow, 800_000);
+  assert.equal(build(patched, "full", catalog, { [id]: { contextWindow: 512_000 } })[0]!.contextWindow, 512_000);
+  assert.deepEqual(build(patched, "full", {}), build(baseline, "full", {}));
+  for (const context of [undefined, 0, -1, "1000000"]) {
+    const incomplete = { [`openai/${id}`]: meta(`openai/${id}`, { limit: { context } }) };
+    assert.equal(build(patched, "full", incomplete)[0]!.contextWindow, 272_000);
+  }
+});
+
 /** A snapshot fetched before gpt-6.3-astra existed, and the catalog a later provider release bundles. */
 const OLD_SNAPSHOT = { "openai/gpt-6.2-astra": GPT("gpt-6.2-astra", 1_050_000) };
 const BUNDLED_CATALOG = { "openai/gpt-6.2-astra": GPT("gpt-6.2-astra", 999_000), "openai/gpt-6.3-astra": GPT("gpt-6.3-astra", 1_050_000) };
@@ -373,7 +394,7 @@ test("the generated copy is reused, replaces only the listed file, and old copie
   for (const file of Object.keys(readOverlayManifest().files)) {
     assert.deepEqual(readFileSync(join(dir, file)), readFileSync(join(packageDir, "overlay", "pi-cliproxyapi-provider", file)), file);
   }
-  for (const file of ["src/provider.ts", "src/cache.ts", "src/models-dev.ts", "src/runtime.ts", "src/commands.ts", "extensions/index.ts", "data/models-dev-fallback.json", "LICENSE", "package.json"]) {
+  for (const file of ["src/model-api.ts", "src/cache.ts", "src/models-dev.ts", "src/runtime.ts", "src/commands.ts", "extensions/index.ts", "data/models-dev-fallback.json", "LICENSE", "package.json"]) {
     assert.ok(readFileSync(join(dir, file)).equals(readFileSync(join(providerDir, file))), `${file} is the installed copy`);
   }
 
@@ -396,7 +417,7 @@ test("the overlay files typecheck against the package they are copied into", { t
   const result = spawnSync(process.execPath, [tsc, "--ignoreConfig", "--noEmit", "--strict", "--target", "ES2023", "--module", "NodeNext",
     "--moduleResolution", "NodeNext", "--allowImportingTsExtensions", "--verbatimModuleSyntax", "--erasableSyntaxOnly", "--skipLibCheck",
     "--types", "node", "--typeRoots", join(packageDir, "node_modules", "@types"),
-    ...Object.keys(readOverlayManifest().files).map(file => join(copy, file)), join(copy, "src", "provider.ts"), join(copy, "src", "runtime.ts"),
+    ...Object.keys(readOverlayManifest().files).map(file => join(copy, file)), join(copy, "src", "runtime.ts"),
     join(copy, "src", "commands.ts"), join(copy, "src", "model-ui.ts"), join(copy, "extensions", "index.ts")], { cwd: packageDir, encoding: "utf8" });
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 });
