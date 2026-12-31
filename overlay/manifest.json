@@ -8,13 +8,13 @@
       "change": "Routing-prefixed model IDs (bts/claude-opus-5-5) fall back to the metadata of the ID without the prefix when the full ID matches nothing."
     },
     "src/registration.ts": {
-      "upstreamSha256": "48745571bbf4117c64796c6b03d518d2b0d9a3d33f3c0318ee23fa02a9e486c8",
-      "writtenFor": "0.16.46",
+      "upstreamSha256": "42278a6a631d2abb77acc4488da937cab695191728341e65b8550a9cd151c415",
+      "writtenFor": "0.17.8",
       "change": "normalizeProviderModels (initial registration and both refresh paths) gives the measured Gemini 4 Neon models a 2400 s promptCache per tier and enables mid-conversation messages and additional_tools for the three verified OpenAI Responses IDs and per-message effort (supportsMidConvoEffort) for the verified Claude IDs, subject to model overrides."
     },
     "src/catalog.ts": {
-      "upstreamSha256": "e1f41264d83cdb5a8615e52b1b0169110fb8d00048efc92ac764b760abee186a",
-      "writtenFor": "0.16.40",
+      "upstreamSha256": "ea7a3bda95b2e3f14e13151b2d95298d394c4eff4679d4bb6fd68a19c53f79b0",
+      "writtenFor": "0.17.8",
       "change": "Models the persistent models.dev snapshot leaves unmatched are built from the package's bundled catalog (same rules, aliases, overrides and fallback provider), so an old snapshot no longer hides models a newer provider release describes; models the snapshot matches build exactly as upstream. The last snapshot's unmatched and bundled-described model IDs are published for the bundle's fallback-limits warning and doctor item."
     },
     "src/codex-compat.ts": {

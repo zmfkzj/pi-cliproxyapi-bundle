@@ -17,6 +17,8 @@
 
 ### Changed
 
+- Port the catalog and registration overlays to provider 0.17.8. Preserve proxy limits and capabilities when filling missing metadata, and honor `grammarToolModels` on configured Responses routes. The update tests now cover discovery with and without the optional endpoints.
+
 - Update verified compatibility to Pi 1.12.0 and provider 0.16.49.
 - Update verified compatibility to Pi 1.10.0 and provider 0.16.40.
 - Update verified compatibility to Pi 1.8.0 and provider 0.16.33.

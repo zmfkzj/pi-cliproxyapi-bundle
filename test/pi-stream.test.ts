@@ -17,7 +17,7 @@ import {
   type AgentSession, type AgentSessionEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { isolateProvider } from "./helpers/offline-provider.ts";
+import { assertDiscovery, type DiscoveryRequest, isolateProvider } from "./helpers/offline-provider.ts";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PROVIDER = "cpa";
@@ -115,14 +115,16 @@ async function start(t: TestContext, reply: Reply, modelId = GPT, deferredEcho =
   const agentDir = join(root, "agent");
   mkdirSync(agentDir, { recursive: true });
   const requests: WireRequest[] = [];
-  const catalogRequests: { method: string | undefined; auth: string | undefined }[] = [];
+  const catalogRequests: DiscoveryRequest[] = [];
   const failures: unknown[] = [];
   let session: AgentSession | undefined;
   let restore = () => {};
   const server = createServer((request, response) => {
     void (async () => {
-      if (request.url === "/v1/models") {
-        catalogRequests.push({ method: request.method, auth: request.headers.authorization });
+      if (request.url === "/v1/models" || request.url === "/v1beta/models" || request.url === "/v1/models?client_version=pi") {
+        catalogRequests.push({ url: request.url, method: request.method, auth: request.headers.authorization });
+        // Older proxies serve only the main list. The optional lookups must not prevent streaming.
+        if (request.url !== "/v1/models") { response.writeHead(404); response.end(); return; }
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify(CATALOG));
         return;
@@ -217,7 +219,7 @@ type Harness = Awaited<ReturnType<typeof start>>;
  */
 function assertResponsesBoundary(h: Harness, attempts: number, direct = false): void {
   const strict = direct ? undefined : null;
-  assert.deepEqual(h.catalogRequests, [{ method: "GET", auth: "Bearer dummy-test-key" }]);
+  assertDiscovery(h.catalogRequests);
   assert.equal(h.requests.length, attempts);
   for (const request of h.requests) {
     assert.equal(request.method, "POST");

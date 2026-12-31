@@ -1,5 +1,5 @@
 // Real loading: Pi's resource loader loads this package (and through it pi-cliproxyapi-provider from node_modules) in an
-// isolated home and agent directory. A local stand-in for CLIProxyAPI serves the OpenAI-style model list (`/v1/models`)
+// isolated home and agent directory. A local stand-in for CLIProxyAPI serves model IDs, limits and capabilities
 // with a dummy key, so the provider registers models without any real credential or inference request.
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
@@ -10,7 +10,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { PACKAGE_NAME } from "../src/index.ts";
-import { isolateProvider } from "./helpers/offline-provider.ts";
+import { assertDiscovery, type DiscoveryRequest, isolateProvider } from "./helpers/offline-provider.ts";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CATALOG = { object: "list", data: [
@@ -35,11 +35,18 @@ async function start(t: TestContext, options: { separateInstall?: boolean; loadS
   if (options.separateInstall) writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [`npm:${PACKAGE_NAME}`] }));
   if (options.auth) writeFileSync(join(agentDir, "auth.json"), JSON.stringify(options.auth), { mode: 0o600 });
   if (options.modelsJson) writeFileSync(join(agentDir, "models.json"), JSON.stringify(options.modelsJson));
-  const requests: { url: string; auth: string | undefined }[] = [];
+  const requests: DiscoveryRequest[] = [];
+  const discovery = new Map<string, unknown>([
+    ["/v1/models", CATALOG],
+    ["/v1beta/models", { models: [{ name: "models/gpt-6.3-astra", outputTokenLimit: 48_000 }] }],
+    ["/v1/models?client_version=pi", { models: [{ slug: "gpt-6.3-astra", supported_reasoning_levels: ["low", "high"] }] }],
+  ]);
   const server: Server = createServer((request, response) => {
-    requests.push({ url: request.url ?? "", auth: request.headers.authorization });
-    if (request.url === "/v1/models") { response.writeHead(200, { "content-type": "application/json" }); response.end(JSON.stringify(CATALOG)); return; }
-    response.writeHead(404); response.end();
+    const url = request.url ?? "";
+    requests.push({ url, method: request.method, auth: request.headers.authorization });
+    if (!discovery.has(url)) { response.writeHead(404); response.end(); return; }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(discovery.get(url)));
   });
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   const port = (server.address() as { port: number }).port;
@@ -98,7 +105,7 @@ test("the provider loads through the bundle, discovers cpa models and routes the
   assert.deepEqual(route("claude-opus-4-6"), ["anthropic-messages", origin], "Anthropic Messages appends /v1/messages itself");
   assert.deepEqual(route("fake-model"), ["openai-completions", `${origin}/v1`]);
   assert.equal(h.session.modelRuntime.getModel("cpa", "gpt-6-astra")?.contextWindow, 272_000, "canonical Codex context window by default");
-  assert.ok(h.requests.length > 0 && h.requests.every(request => request.url === "/v1/models" && request.auth === "Bearer dummy-test-key"), JSON.stringify(h.requests));
+  assertDiscovery(h.requests);
   assert.equal(h.session.modelRuntime.getModel("cliproxyapi", "gpt-6-astra"), undefined, "the former provider id is not used by default");
 });
 
@@ -138,6 +145,11 @@ test("through the source overlay, a model newer than the models.dev snapshot reg
   assert.equal(astra.reasoning, true, "described by the installed catalog, not left on the defaults");
   assert.equal(astra.maxTokens, 128_000);
   assert.ok(astra.cost.input > 0, "priced");
+  const limited = model("gpt-6.3-astra");
+  assert.ok(limited.cost.input > 0, "the bundled catalog fills missing metadata");
+  assert.equal(limited.maxTokens, 48_000, "the fill preserves the proxy's output limit");
+  assert.equal(limited.thinkingLevelMap?.high, "high");
+  assert.equal(limited.thinkingLevelMap?.medium, null, "the proxy did not advertise medium effort");
   assert.equal(model("claude-opus-4-6").reasoning, true);
   assert.deepEqual([model("fake-model").maxTokens, model("fake-model").cost.input], [16_384, 0], "unknown to both: the upstream defaults");
   const text = await doctor(h);
@@ -175,7 +187,7 @@ test("Responses tool compatibility and models.json opt-out survive discovery and
   const provider = "cliproxyapi";
   const disabled = { supportsMidConvoSystemMessages: false, supportsAdditionalTools: false };
   const h = await start(t, {
-    config: { providerName: provider },
+    config: { providerName: provider, grammarToolModels: ["gpt-6.3-astra", "fake-model"] },
     modelsJson: { providers: { [provider]: { modelOverrides: { "gpt-6.2-sol": { compat: disabled } } } } },
   });
   const runtime = h.session.modelRuntime;
@@ -184,7 +196,8 @@ test("Responses tool compatibility and models.json opt-out survive discovery and
       const model = runtime.getModel(provider, id);
       assert.equal(model?.api, "openai-responses", id);
       const flags = id === "gpt-6.2-sol" ? disabled : { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true };
-      assert.deepEqual(model?.compat, { ...flags, supportsStrictMode: false }, id);
+      const grammar = id === "gpt-6.3-astra" ? { supportsOpenAIGrammarTools: true } : {};
+      assert.deepEqual(model?.compat, { ...flags, ...grammar, supportsStrictMode: false }, id);
     }
     for (const id of ["gpt-6-astra", "team/gpt-6.3-astra", "fake-model"]) {
       assert.deepEqual(runtime.getModel(provider, id)?.compat, { supportsStrictMode: false }, id);
@@ -273,7 +286,7 @@ test("providerName cliproxyapi with an API key login under cliproxyapi: refresh 
   const text = await refreshModels(h);
   assert.match(text, /CPA models: (updated|unchanged)/);
   assert.doesNotMatch(text, /Registered: 0 models/);
-  assert.deepEqual(h.requests, [{ url: "/v1/models", auth: `Bearer ${STORED_KEY}` }]);
+  assertDiscovery(h.requests, STORED_KEY);
   assert.match(await doctor(h), /\[ok\] CLIProxyAPI API key: set \(from auth\.json cliproxyapi login\)/);
 });
 

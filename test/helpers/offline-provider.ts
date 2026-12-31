@@ -3,6 +3,17 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
+export interface DiscoveryRequest { url: string; method: string | undefined; auth: string | undefined }
+
+/** Limits and model IDs are fetched concurrently; order is not part of the discovery contract. */
+export function assertDiscovery(requests: DiscoveryRequest[], key = "dummy-test-key"): void {
+  assert.deepEqual(requests.map(r => r.url).sort(), ["/v1/models", "/v1/models?client_version=pi", "/v1beta/models"]);
+  for (const request of requests) {
+    assert.equal(request.method, "GET", request.url);
+    assert.equal(request.auth, `Bearer ${key}`, request.url);
+  }
+}
+
 /**
  * Isolate the real provider's configuration; never substitute its stream or HTTP response.
  * pi-cliproxyapi-provider reads `~/.pi/agent/pi-cliproxyapi-provider/config.json` and keeps its snapshots under

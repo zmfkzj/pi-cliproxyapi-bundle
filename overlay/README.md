@@ -79,14 +79,14 @@ Reported failure (2026-12-13): the snapshot was dated 2026-11-23 and had no `gpt
 The overlay's `setSnapshot` now does this for a snapshot-backed build:
 
 1. **The snapshot stays authoritative.** Every model the snapshot matches builds exactly as upstream builds it.
-2. **Only unmatched models use the bundled catalog.** They are built once more from it with the same matching rules, aliases, overrides and fallback provider (`fillUnmatchedFromBundled`). The bundled catalog is read on demand and not kept in memory.
-3. **No guessing.** A model the bundled catalog cannot match either keeps the upstream defaults.
+2. **Only unmatched models use the bundled catalog.** They are built once more from it with the same matching rules, aliases, overrides and fallback provider (`fillUnmatchedFromBundled`). Both builds use the proxy's limits from `/v1beta/models` and capabilities from `/v1/models?client_version=pi` when available (provider 0.17.8). The bundled catalog is read on demand and not kept in memory.
+3. **No guessing.** A model the bundled catalog cannot match either keeps the upstream result, including any proxy-supplied limits.
 
 Nothing changes when the snapshot is missing (the bundled catalog is already the source), when models.dev metadata is disabled, or when the bundled catalog cannot be read. `/cliproxyapi refresh metadata` still renews the snapshot and is still the way to pick up changed limits or prices of models the snapshot already knows.
 
 The overlay also publishes what the last snapshot says under `Symbol.for("pi-cliproxyapi-bundle.metadata-state")` on `globalThis`: the provider name, the snapshot's source and fetch time, the models left unmatched, the models described by the bundled catalog, and the output limit an unmatched model is registered with. The bundle reads it in `src/metadata.ts`:
 
-- **Warning for the active model.** When a session starts on, or switches to, a model that is still unmatched and still has the fallback output limit, the bundle warns once per model: the model is on fallback limits and price 0, and how to fix it. Without a UI the warning goes to stderr. An unmatched model whose limits were set by hand is not warned about. That covers CLIProxyAPI aliases such as `claude-opus-5-5-high` with `modelOverrides` in the provider's config or in Pi's `models.json`: their limits are the user's choice, although their price stays 0.
+- **Warning for the active model.** When a session starts on, or switches to, a model that is still unmatched and still has the fallback output limit, the bundle warns once per model: the model is on fallback limits and price 0, and how to fix it. Without a UI the warning goes to stderr. An unmatched model with a different output limit from the proxy or a manual override is not warned about. That covers CLIProxyAPI aliases such as `claude-opus-5-5-high` with `modelOverrides` in the provider's config or in Pi's `models.json`: their limits are the user's choice, although their price stays 0.
 - **`/cliproxyapi-bundle doctor`.** The `model metadata` item warns when the snapshot does not know models the installed catalog describes (run `/cliproxyapi refresh metadata`), and counts the models without metadata.
 
 ## Updating

@@ -77,10 +77,21 @@ export function supportsMidConvoEffort(model: Pick<ProviderModelConfigLike, "id"
   return model.api === "anthropic-messages" && MID_CONVO_EFFORT_MODELS.has(model.id);
 }
 
+function compatWithoutGrammarTools(
+  compat: ProviderModelConfigLike["compat"],
+): ProviderModelConfigLike["compat"] {
+  if (!compat || !("supportsOpenAIGrammarTools" in compat)) return compat;
+  const rest = { ...compat };
+  delete rest.supportsOpenAIGrammarTools;
+  return rest;
+}
+
 export function normalizeProviderModels(
   models: ProviderModelConfigLike[],
   providerBaseUrl?: string,
+  grammarToolModels?: readonly string[],
 ): NormalizedProviderModel[] {
+  const grammarRoutes = new Set(grammarToolModels ?? []);
   return models.map((model) => ({
     ...model,
     // pi-cliproxyapi-bundle overlay: a measured prompt-cache lifetime, unless the model already carries one.
@@ -95,7 +106,7 @@ export function normalizeProviderModels(
         ? { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true }
         : {}),
       ...(supportsMidConvoEffort(model) ? { supportsMidConvoEffort: true } : {}),
-      ...model.compat,
+      ...compatWithoutGrammarTools(model.compat),
       supportsStrictMode: false,
       // Anthropic Messages models use the same adaptive thinking path pi uses
       // for anthropic/* models.
@@ -108,6 +119,9 @@ export function normalizeProviderModels(
       // so changing it there rebuilds the whole prompt cache.
       ...(model.api === "anthropic-messages"
         ? { forceAdaptiveThinking: true }
+        : {}),
+      ...(model.api === "openai-responses" && grammarRoutes.has(model.id)
+        ? { supportsOpenAIGrammarTools: true }
         : {}),
     },
     ...(providerBaseUrl && model.api === "anthropic-messages"
@@ -130,7 +144,7 @@ export function buildProviderRegistration(
       apiKey: config.authRequired ? config.apiKey ?? "$CLIPROXYAPI_API_KEY" : "cliproxyapi-no-auth",
       authHeader: config.authRequired && config.authHeader,
       headers: Object.keys(config.headers).length > 0 ? config.headers : undefined,
-      models: normalizeProviderModels(models, config.baseUrl),
+      models: normalizeProviderModels(models, config.baseUrl, config.grammarToolModels),
       refreshModels,
     },
   };
